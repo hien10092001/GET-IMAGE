@@ -62,7 +62,9 @@ const buildContainerQuery = (params) => {
   if (year) query.year = year
   if (location) query.location = { $regex: escapeRegex(location), $options: 'i' }
   if (remark) query.remark = { $regex: escapeRegex(remark), $options: 'i' }
-  if (locked === 'true') query.locked = true
+  if (locked === undefined || locked === '') {
+    query.locked = { $ne: true }
+  } else if (locked === 'true') query.locked = true
   else if (locked === 'false') query.locked = false
   if (dateFrom || dateTo) {
     const range = toDateRange(dateFrom, dateTo)

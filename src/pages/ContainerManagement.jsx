@@ -726,7 +726,8 @@ function ContainerManagement() {
       if (filters.locked) params.locked = filters.locked
       params.limit = total
       const res = await api.get('/containers', { params })
-      const items = res.data.data.map(c => ({
+      const rows = res.data.data.filter(c => c._source !== 'lock')
+      const items = rows.map(c => ({
         containerNo: c.containerNo,
         shippingLine: c.shippingLine,
         size: c.size,
@@ -736,7 +737,7 @@ function ContainerManagement() {
         remark: c.remark || '',
         source: 'container',
       }))
-      const containerIds = res.data.data.map(c => c._id)
+      const containerIds = rows.map(c => c._id)
       if (!items.length) { message.warning('Không có dữ liệu để chốt'); return }
       await api.post('/locks', { date: lockDate, shift: lockShift, items, containerIds, type: 'container' })
       message.success(`Đã chốt ${items.length} container vào ca ${lockShift} ngày ${dayjs(lockDate).format('DD/MM/YYYY')}`)
