@@ -9,6 +9,8 @@ import useSharedReference from '../hooks/useSharedReference'
 
 const { Option } = Select
 
+const getRefRowKey = (r, i) => `${i}|${r.containerNo || ''}|${r.shippingLine || ''}|${r.size || ''}|${r.year || ''}|${r.bay || ''}`
+
 function ContainerManagement() {
   const [data, setData] = useState([])
   const [total, setTotal] = useState(0)
@@ -79,6 +81,34 @@ function ContainerManagement() {
   const [editingListItem, setEditingListItem] = useState(null)
   const [listInputValue, setListInputValue] = useState('')
   const [refSearch, setRefSearch] = useState('')
+  const [refOnlyDuplicates, setRefOnlyDuplicates] = useState(false)
+  const [selectedRefKeys, setSelectedRefKeys] = useState([])
+  const refDuplicateCounts = referenceData.reduce((acc, r) => {
+    const no = String(r.containerNo || '').toUpperCase().trim()
+    if (no) acc[no] = (acc[no] || 0) + 1
+    return acc
+  }, {})
+  const referenceRows = referenceData.map((r, i) => ({
+    ...r,
+    _refKey: getRefRowKey(r, i),
+    _dupCount: refDuplicateCounts[String(r.containerNo || '').toUpperCase().trim()] || 1,
+  }))
+  const filteredRefRows = referenceRows.filter(r => {
+    if (refOnlyDuplicates && r._dupCount < 2) return false
+    if (!refSearch) return true
+    const q = refSearch.toUpperCase()
+    return String(r.containerNo || '').toUpperCase().includes(q)
+      || String(r.shippingLine || '').toUpperCase().includes(q)
+      || String(r.size || '').toUpperCase().includes(q)
+      || String(r.year || '').toUpperCase().includes(q)
+      || String(r.bay || '').toUpperCase().includes(q)
+  })
+  const deleteSelectedRefs = () => {
+    const keys = new Set(selectedRefKeys)
+    setReferenceData(p => p.filter((r, i) => !keys.has(getRefRowKey(r, i))))
+    setSelectedRefKeys([])
+    message.success(`Đã xóa ${keys.size} container khỏi danh sách tồn`)
+  }
   const [previewOpen, setPreviewOpen] = useState(false)
   const [previewData, setPreviewData] = useState([])
   const [previewLoading, setPreviewLoading] = useState(false)
@@ -1268,35 +1298,45 @@ function ContainerManagement() {
         </Form>
       </Modal>
 
-      <Modal title="Danh sách Tồn (Reference)" open={viewRefOpen} onCancel={() => setViewRefOpen(false)} footer={
+      <Modal title="Danh sách Tồn (Reference)" open={viewRefOpen} onCancel={() => { setViewRefOpen(false); setSelectedRefKeys([]) }} footer={
         referenceData.length > 0 ? (
-          <Popconfirm title="Xóa tất cả dữ liệu tồn?" onConfirm={() => { setReferenceData([]); message.success('Đã xóa tất cả dữ liệu tồn') }} okText="Xóa hết" cancelText="Hủy" okButtonProps={{ danger: true }}>
+          <Popconfirm title="Xóa tất cả dữ liệu tồn?" onConfirm={() => { setReferenceData([]); setSelectedRefKeys([]); message.success('Đã xóa tất cả dữ liệu tồn') }} okText="Xóa hết" cancelText="Hủy" okButtonProps={{ danger: true }}>
             <Button danger icon={<DeleteOutlined />}>Xóa hết</Button>
           </Popconfirm>
         ) : null
       } width={800}>
-        <div className="mb-2">
-          <Input placeholder="Tìm kiếm trong danh sách tồn..." prefix={<SearchOutlined />} onChange={e => setRefSearch(e.target.value)} allowClear />
+        <div className="mb-2 flex items-center gap-4">
+          <Input className="flex-1" placeholder="Tìm kiếm trong danh sách tồn..." prefix={<SearchOutlined />} value={refSearch} onChange={e => setRefSearch(e.target.value)} allowClear />
+          <Checkbox checked={refOnlyDuplicates} onChange={e => setRefOnlyDuplicates(e.target.checked)}>Chỉ cont trùng</Checkbox>
+        </div>
+        <div className="mb-2 flex items-center gap-2">
+          <span className="text-xs text-gray-500">Đã chọn {selectedRefKeys.length} / {filteredRefRows.length}</span>
+          <Button size="small" disabled={!filteredRefRows.length} onClick={() => setSelectedRefKeys(filteredRefRows.map(r => r._refKey))}>Chọn tất cả</Button>
+          <Button size="small" disabled={!selectedRefKeys.length} onClick={() => setSelectedRefKeys([])}>Bỏ chọn</Button>
+          <Popconfirm title={`Xóa ${selectedRefKeys.length} container đã chọn?`} onConfirm={deleteSelectedRefs} okText="Xóa" cancelText="Hủy" okButtonProps={{ danger: true }}>
+            <Button danger size="small" icon={<DeleteOutlined />} disabled={!selectedRefKeys.length}>Xóa đã chọn</Button>
+          </Popconfirm>
         </div>
         <Table
-          dataSource={referenceData.filter(r => {
-            if (!refSearch) return true
-            const q = refSearch.toUpperCase()
-            return r.containerNo.toUpperCase().includes(q) || r.shippingLine.toUpperCase().includes(q) || r.size.toUpperCase().includes(q) || (r.year || '').toUpperCase().includes(q) || (r.bay || '').toUpperCase().includes(q)
-          })}
-          rowKey="containerNo"
+          dataSource={filteredRefRows}
+          rowKey="_refKey"
+          rowSelection={{ selectedRowKeys: selectedRefKeys, onChange: setSelectedRefKeys, preserveSelectedRowKeys: true }}
           pagination={{ pageSize: 50, showTotal: t => `Tổng ${t} container` }}
           size="small"
           columns={[
-            { title: 'Container No', dataIndex: 'containerNo', key: 'containerNo' },
+            { title: 'Container No', dataIndex: 'containerNo', key: 'containerNo', sorter: (a, b) => String(a.containerNo || '').localeCompare(String(b.containerNo || '')) },
             { title: 'Hãng tàu', dataIndex: 'shippingLine', key: 'shippingLine' },
             { title: 'Size', dataIndex: 'size', key: 'size' },
             { title: 'Năm', dataIndex: 'year', key: 'year' },
             { title: 'Bay', dataIndex: 'bay', key: 'bay' },
             {
+              title: 'SL trùng', key: 'dupCount', width: 90, align: 'center',
+              render: (_, r) => r._dupCount > 1 ? <Tag color="red">{r._dupCount}</Tag> : <span className="text-gray-400">--</span>,
+            },
+            {
               title: 'Xóa', key: 'action', width: 60, align: 'center',
               render: (_, record) => (
-                <Popconfirm title="Xóa container này khỏi danh sách tồn?" onConfirm={() => { setReferenceData(p => p.filter(r => r.containerNo !== record.containerNo || r.shippingLine !== record.shippingLine)); message.success('Đã xóa') }} okText="Xóa" cancelText="Hủy">
+                <Popconfirm title="Xóa container này khỏi danh sách tồn?" onConfirm={() => { setReferenceData(p => p.filter((r, i) => getRefRowKey(r, i) !== record._refKey)); setSelectedRefKeys(keys => keys.filter(k => k !== record._refKey)); message.success('Đã xóa') }} okText="Xóa" cancelText="Hủy">
                   <Button type="text" danger size="small" icon={<DeleteOutlined />} />
                 </Popconfirm>
               ),
