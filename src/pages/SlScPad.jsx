@@ -657,16 +657,23 @@ function SlScPad() {
   }
 
   const createOutput = async () => {
-    const chosen = selectedRowKeys.length
-      ? items.filter(i => selectedRowKeys.includes(i._id))
-      : (rangeLabel ? rangeRows : filtered)
-    if (!chosen.length) {
-      message.warning('Chưa có dữ liệu để tạo sản lượng')
+    if (!isAdmin) {
+      message.warning('Chỉ tài khoản admin mới có quyền tạo sản lượng')
       return
     }
-    const period = rangeLabel
-      ? `${dateRange[0].format('DD.MM')} - ${dateRange[1].format('DD.MM')}`
-      : derivePeriod(chosen)
+    const [from, to] = dateRange || []
+    if (!from || !to) {
+      message.warning('Vui lòng chọn khoảng ngày SC (từ ngày ... đến ngày ...) trước khi tạo sản lượng')
+      return
+    }
+    const chosen = selectedRowKeys.length
+      ? rangeRows.filter(i => selectedRowKeys.includes(i._id))
+      : rangeRows
+    if (!chosen.length) {
+      message.warning('Không có dữ liệu trong khoảng ngày đã chọn')
+      return
+    }
+    const period = `${from.format('DD.MM')} - ${to.format('DD.MM')}`
 
     setCreatingOutput(true)
     try {
@@ -1074,7 +1081,14 @@ function SlScPad() {
     },
   ]
 
-  const exportCount = selectedRowKeys.length || (rangeLabel ? rangeRows.length : filtered.length)
+  const outputCount = useMemo(() => {
+    const [from, to] = dateRange || []
+    if (!from || !to) return 0
+    if (selectedRowKeys.length) {
+      return rangeRows.filter(item => selectedRowKeys.includes(item._id)).length
+    }
+    return rangeRows.length
+  }, [dateRange, rangeRows, selectedRowKeys])
 
   const listSource = useMemo(() => {
     if (selectedRowKeys.length) {
@@ -1218,15 +1232,19 @@ function SlScPad() {
                 allowClear
                 style={{ width: 280 }}
               />
-              <Button
-                icon={<DownloadOutlined />}
-                onClick={createOutput}
-                disabled={!exportCount}
-                loading={creatingOutput}
-                style={{ background: '#52c41a', borderColor: '#52c41a', color: '#fff' }}
-              >
-                Tạo sản lượng ({exportCount})
-              </Button>
+              {isAdmin && (
+                <Tooltip title={rangeLabel ? '' : 'Chọn khoảng ngày SC trước khi tạo sản lượng'}>
+                  <Button
+                    icon={<DownloadOutlined />}
+                    onClick={createOutput}
+                    disabled={!outputCount}
+                    loading={creatingOutput}
+                    style={{ background: '#52c41a', borderColor: '#52c41a', color: '#fff' }}
+                  >
+                    Tạo sản lượng ({outputCount})
+                  </Button>
+                </Tooltip>
+              )}
               <Button icon={<HistoryOutlined />} onClick={openHistory}>
                 Lịch sử ({historyList.length})
               </Button>

@@ -233,11 +233,14 @@ router.delete('/history/:id', authMiddleware, adminOnly, async (req, res) => {
   }
 })
 
-router.post('/output', authMiddleware, async (req, res) => {
+router.post('/output', authMiddleware, adminOnly, async (req, res) => {
   try {
     const { ids, period } = req.body
     if (!Array.isArray(ids) || ids.length === 0) {
       return res.status(400).json({ message: 'Chưa chọn dữ liệu để tạo sản lượng' })
+    }
+    if (!String(period || '').trim()) {
+      return res.status(400).json({ message: 'Vui lòng chọn khoảng ngày SC trước khi tạo sản lượng' })
     }
 
     const docs = await SlScPad.find({ _id: { $in: ids }, outputId: null })
