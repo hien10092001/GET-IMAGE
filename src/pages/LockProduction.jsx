@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import { Table, Button, Input, Select, AutoComplete, Space, Tag, Modal, Form, Row, Col, Card, DatePicker, Radio, Divider, Popconfirm, message, Tooltip, Upload, Tabs, Checkbox, Popover, Spin } from 'antd'
-import { PlusOutlined, DeleteOutlined, EditOutlined, ExportOutlined, EyeOutlined, LockOutlined, UploadOutlined, UnlockOutlined, SearchOutlined, CopyOutlined, CheckCircleOutlined, FilterOutlined, SaveOutlined, ContainerOutlined, ShopOutlined, FileExcelOutlined, DownloadOutlined, MailOutlined } from '@ant-design/icons'
+import { DeleteOutlined, EditOutlined, ExportOutlined, EyeOutlined, LockOutlined, UploadOutlined, UnlockOutlined, SearchOutlined, CopyOutlined, CheckCircleOutlined, FilterOutlined, ContainerOutlined, ShopOutlined, FileExcelOutlined, DownloadOutlined, MailOutlined } from '@ant-design/icons'
 const XLSX = window.XLSX
 import dayjs from 'dayjs'
 import api from '../services/api'
@@ -620,6 +620,7 @@ function LockProduction() {
   const [createSlName, setCreateSlName] = useState('')
   const [createSlShippingLine, setCreateSlShippingLine] = useState('')
   const [createSlItems, setCreateSlItems] = useState([])
+  const [createSlDupMap, setCreateSlDupMap] = useState({})
   const [detailSlOpen, setDetailSlOpen] = useState(false)
   const [detailSl, setDetailSl] = useState(null)
   const [detailSlLoading, setDetailSlLoading] = useState(false)
@@ -630,7 +631,6 @@ function LockProduction() {
   const [slSelectedRowKeys, setSlSelectedRowKeys] = useState([])
   const [slDateRange, setSlDateRange] = useState(null)
   const [slDetailDateRange, setSlDetailDateRange] = useState(null)
-  const [classifyOpen, setClassifyOpen] = useState(false)
   const [fileViewOpen, setFileViewOpen] = useState(false)
   const [fileViewLoading, setFileViewLoading] = useState(false)
   const [fileViewData, setFileViewData] = useState([])
@@ -658,14 +658,6 @@ function LockProduction() {
   const emailTemplates = emailTemplatesByType[lockType] || emailTemplatesByType.container
   const emailAttachmentKeys = EMAIL_ATTACHMENT_KEYS
   const [fileFillCounts, setFileFillCounts] = useState({ sang: null, toi: null })
-  const [keywordsDsc, setKeywordsDsc] = useState([])
-  const [keywordsXuLi, setKeywordsXuLi] = useState([])
-  const [keywordsVs, setKeywordsVs] = useState([])
-  const [kwInputDsc, setKwInputDsc] = useState('')
-  const [kwInputXuLi, setKwInputXuLi] = useState('')
-  const [kwInputVs, setKwInputVs] = useState('')
-  const [classifySubmitting, setClassifySubmitting] = useState(false)
-  const [savingKeywords, setSavingKeywords] = useState(false)
   const [selectedExportFields, setSelectedExportFields] = useState({
     containerNo: true,
     shippingLine: false,
@@ -1597,6 +1589,7 @@ function LockProduction() {
       setCreateSlName('')
       setCreateSlShippingLine('')
       setCreateSlItems([])
+      setCreateSlDupMap({})
       fetchShippingLists()
     } catch (e) { message.error(e.response?.data?.message || 'Lỗi tạo list') }
   }
@@ -1625,158 +1618,6 @@ function LockProduction() {
       message.success('Đã xóa')
       handleViewSl(listId)
     } catch { message.error('Lỗi xóa') }
-  }
-
-  const flattenSlItems = (lists) => {
-    const result = []
-    lists.forEach(sl => {
-      ;(sl.items || []).forEach(item => {
-        result.push({ ...item, _slId: sl._id, _slName: sl.name })
-      })
-    })
-    return result
-  }
-
-  const openClassify = async () => {
-    try {
-      setKwInputDsc('')
-      setKwInputXuLi('')
-      setKwInputVs('')
-      const res = await api.get('/classification')
-      setKeywordsDsc(res.data.dsc || [])
-      setKeywordsXuLi(res.data.xuLi || [])
-      setKeywordsVs(res.data.vs || [])
-      setClassifyOpen(true)
-    } catch {
-      message.error('Lỗi tải từ khóa phân loại')
-    }
-  }
-
-  const handleSaveKeywords = async () => {
-    setSavingKeywords(true)
-    try {
-      await api.put('/classification', { dsc: keywordsDsc, xuLi: keywordsXuLi, vs: keywordsVs })
-      message.success('Đã lưu từ khóa')
-    } catch {
-      message.error('Lỗi lưu từ khóa')
-    } finally {
-      setSavingKeywords(false)
-    }
-  }
-
-  const normalizeText = (str) => ' ' + str.toUpperCase().trim().replace(/[.,;:!?()\/\\\-_]+/g, ' ').replace(/\s+/g, ' ') + ' '
-
-  const remarkMatchesAny = (remark, keys) => {
-    if (!keys.length) return false
-    const normalized = normalizeText(remark)
-    return keys.some(k => {
-      const kw = k.toUpperCase().trim()
-      if (!kw) return false
-      const normalizedKw = normalizeText(kw)
-      return normalized.includes(normalizedKw)
-    })
-  }
-
-  const handleApplyClassify = async () => {
-    setClassifySubmitting(true)
-    try {
-      const slRes = await api.get('/shipping-lists')
-      const allItems = flattenSlItems(slRes.data)
-      if (!allItems.length) {
-        message.warning('Không có shipping list nào để phân loại')
-        setClassifySubmitting(false)
-        return
-      }
-      const allContainerNos = [...new Set(allItems.map(i => i.containerNo).filter(Boolean))]
-      let remarkMap = {}
-      let dateMap = {}
-      if (allContainerNos.length) {
-        try {
-          const containerRes = await api.post('/containers/by-nos', { containerNos: allContainerNos })
-          ;(containerRes.data || []).forEach(c => {
-            if (c.containerNo && c.remark) remarkMap[c.containerNo] = c.remark
-            if (c.containerNo && c.createdAt) dateMap[c.containerNo] = dayjs(c.createdAt).format('YYYY-MM-DD')
-          })
-        } catch {
-          const containerRes = await api.get('/containers/all', { params: { locked: 'all' } })
-          ;(containerRes.data || []).forEach(c => {
-            if (c.containerNo && c.remark) remarkMap[c.containerNo] = c.remark
-            if (c.containerNo && c.createdAt) dateMap[c.containerNo] = dayjs(c.createdAt).format('YYYY-MM-DD')
-          })
-        }
-      }
-      const today = dayjs().format('YYYY-MM-DD')
-      let matchCount = 0
-      let remarkCount = 0
-      const noDscKeys = !keywordsDsc.length
-      const noXuLiKeys = !keywordsXuLi.length
-      const noVsKeys = !keywordsVs.length
-      const updates = allItems.map(i => {
-        const remark = i.remark || remarkMap[i.containerNo] || ''
-        if (remark) remarkCount++
-        const matchDsc = noDscKeys ? false : remarkMatchesAny(remark, keywordsDsc)
-        const matchXuLi = noXuLiKeys ? false : remarkMatchesAny(remark, keywordsXuLi)
-        const matchVs = noVsKeys ? false : remarkMatchesAny(remark, keywordsVs)
-        if (matchDsc || matchXuLi || matchVs) matchCount++
-        const classDate = dateMap[i.containerNo] || today
-        const calcField = (current, match, clear) => {
-          if (clear) return ''
-          if (!match) return current || ''
-          if (!current) return classDate
-          const dates = current.split(', ').map(d => d.trim())
-          if (dates.includes(classDate)) return current
-          return current + ', ' + classDate
-        }
-        const newDsc = calcField(i.dsc || i.choHtxnDvs || i.sc, matchDsc, noDscKeys)
-        const newChoHtxnDvs = calcField(i.choHtxnDvs, matchDsc, noDscKeys)
-        const newSc = calcField(i.sc, matchDsc, noDscKeys)
-        const newXuLi = calcField(i.xuLiLai, matchXuLi, noXuLiKeys)
-        const newVs = calcField(i.vsDvs, matchVs, noVsKeys)
-        const oldDscVal = i.dsc || i.choHtxnDvs || i.sc || ''
-        if (newDsc === oldDscVal && newXuLi === (i.xuLiLai || '') && newVs === (i.vsDvs || '')) return null
-        return { _slId: i._slId, _id: i._id, dsc: newDsc, choHtxnDvs: newChoHtxnDvs, sc: newSc, xuLiLai: newXuLi, vsDvs: newVs }
-      }).filter(Boolean)
-      console.log('=== DEBUG PHAN LOAI ===')
-      console.log('Tong items:', allItems.length)
-      console.log('Items co remark:', remarkCount)
-      console.log('Items match keywords:', matchCount)
-      console.log('Updates se gui:', updates.length)
-      console.log('Keywords DSC:', keywordsDsc)
-      console.log('Keywords XU LI:', keywordsXuLi)
-      console.log('Keywords VS:', keywordsVs)
-      if (!updates.length && allItems.length) {
-        console.log('5 item dau tien:')
-        allItems.slice(0, 5).forEach((i, idx) => {
-          const remark = i.remark || remarkMap[i.containerNo] || ''
-          const classDate = dateMap[i.containerNo] || today
-          console.log(`  Item ${idx}: cont=${i.containerNo}, remark="${remark}", classDate="${classDate}", dsc="${i.dsc || i.choHtxnDvs || i.sc}", xuLi="${i.xuLiLai}", vs="${i.vsDvs}"`)
-        })
-      }
-      if (!updates.length) {
-        message.warning('Không có thay đổi')
-        setClassifySubmitting(false)
-        return
-      }
-      const grouped = {}
-      updates.forEach(i => {
-        if (!grouped[i._slId]) grouped[i._slId] = []
-        grouped[i._slId].push({ _id: i._id, dsc: i.dsc, choHtxnDvs: i.choHtxnDvs, sc: i.sc, xuLiLai: i.xuLiLai, vsDvs: i.vsDvs })
-      })
-      let total = 0
-      for (const [slId, upds] of Object.entries(grouped)) {
-        await api.put(`/shipping-lists/${slId}/items`, { updates: upds })
-        total += upds.length
-      }
-      await api.put('/classification', { dsc: keywordsDsc, xuLi: keywordsXuLi, vs: keywordsVs })
-      message.success(`Đã cập nhật ${total} container trong ${Object.keys(grouped).length} list`)
-      setClassifyOpen(false)
-      fetchShippingLists(slDateRange)
-    } catch (e) {
-      console.error('Apply classify error:', e)
-      message.error(e.response?.data?.message || e.message || 'Lỗi cập nhật')
-    } finally {
-      setClassifySubmitting(false)
-    }
   }
 
   useEffect(() => { fetchShippingLists(slDateRange) }, [slDateRange])
@@ -1972,7 +1813,7 @@ function LockProduction() {
             </Upload>
           </Col>
           <Col>
-            <Button icon={<EyeOutlined />} onClick={() => setCreateSlOpen(true)}>
+            <Button icon={<EyeOutlined />} onClick={() => { setCreateSlDupMap({}); setCreateSlOpen(true) }}>
               DS Tàu
             </Button>
           </Col>
@@ -2098,9 +1939,6 @@ function LockProduction() {
                     allowClear
                     onClear={() => setSlDateRange(null)}
                   />
-                  <Button icon={<CheckCircleOutlined />} onClick={openClassify}>
-                    Phân loại
-                  </Button>
                 </div>
                 <Table
                   rowKey="_id"
@@ -2435,13 +2273,13 @@ function LockProduction() {
       <Modal
         title="Tạo list tàu mới"
         open={createSlOpen}
-        onCancel={() => { setCreateSlOpen(false); setCreateSlName(''); setCreateSlShippingLine(''); setCreateSlItems([]); setCreateSlFilter('all') }}
+        onCancel={() => { setCreateSlOpen(false); setCreateSlName(''); setCreateSlShippingLine(''); setCreateSlItems([]); setCreateSlDupMap({}); setCreateSlFilter('all') }}
         footer={
           <Space>
             <Button type="primary" icon={<CheckCircleOutlined />} onClick={handleCreateSl} disabled={!createSlItems.length}>
               Lưu list
             </Button>
-            <Button onClick={() => { setCreateSlOpen(false); setCreateSlName(''); setCreateSlShippingLine(''); setCreateSlItems([]) }}>
+            <Button onClick={() => { setCreateSlOpen(false); setCreateSlName(''); setCreateSlShippingLine(''); setCreateSlItems([]); setCreateSlDupMap({}) }}>
               Hủy
             </Button>
           </Space>
@@ -2461,6 +2299,15 @@ function LockProduction() {
                 const items = await parseExcelFile(file)
                 const itemsWithStatus = await fetchContainerStatus(items)
                 setCreateSlItems(itemsWithStatus)
+                try {
+                  const containerNos = itemsWithStatus.map(i => String(i.containerNo || '').toUpperCase().trim()).filter(Boolean)
+                  if (containerNos.length) {
+                    const dupRes = await api.post('/shipping-lists/by-nos', { containerNos })
+                    setCreateSlDupMap(dupRes.data || {})
+                  } else {
+                    setCreateSlDupMap({})
+                  }
+                } catch { setCreateSlDupMap({}) }
               } catch (err) {
                 message.error(err.message || 'Lỗi đọc file')
               }
@@ -2475,11 +2322,17 @@ function LockProduction() {
           const countVs = createSlItems.filter(i => i.vsDvs).length
           const countBoth = createSlItems.filter(i => (i.dsc || i.choHtxnDvs || i.sc) && i.vsDvs).length
           const countXuli = createSlItems.filter(i => i.xuLiLai).length
+          const isDup = (i) => {
+            const cn = String(i.containerNo || '').toUpperCase().trim()
+            return !!createSlDupMap[cn]?.length
+          }
+          const countDup = createSlItems.filter(isDup).length
           const filtered = createSlItems.filter(i => {
             if (createSlFilter === 'dsc') return i.dsc || i.choHtxnDvs || i.sc
             if (createSlFilter === 'vs') return i.vsDvs
             if (createSlFilter === 'both') return (i.dsc || i.choHtxnDvs || i.sc) && i.vsDvs
             if (createSlFilter === 'xuli') return i.xuLiLai
+            if (createSlFilter === 'dup') return isDup(i)
             return true
           })
           return (
@@ -2490,37 +2343,51 @@ function LockProduction() {
               <Tag className="cursor-pointer" color={createSlFilter === 'vs' ? 'blue' : 'default'} onClick={() => setCreateSlFilter('vs')}>Vệ sinh ({countVs})</Tag>
               <Tag className="cursor-pointer" color={createSlFilter === 'xuli' ? 'red' : 'default'} onClick={() => setCreateSlFilter('xuli')}>Xử lý lại ({countXuli})</Tag>
               <Tag className="cursor-pointer" color={createSlFilter === 'both' ? 'purple' : 'default'} onClick={() => setCreateSlFilter('both')}>Cả hai ({countBoth})</Tag>
+              <Tag className="cursor-pointer" color={createSlFilter === 'dup' ? 'red' : 'default'} onClick={() => setCreateSlFilter('dup')}>Trùng list cũ ({countDup})</Tag>
+              {countDup > 0 && (
+                <Button danger size="small" onClick={() => { setCreateSlItems(prev => prev.filter(i => !isDup(i))); setCreateSlFilter('all') }}>
+                  Loại bỏ trùng ({countDup})
+                </Button>
+              )}
             </div>
             <Table
               rowKey="_tempId"
               dataSource={filtered}
+              onRow={(record) => isDup(record) ? { style: { background: '#fff1f0' } } : {}}
               size="small"
               scroll={{ x: 700 }}
               pagination={{ pageSize: 15, showTotal: t => `${t} container` }}
               columns={[
                 { title: 'STT', key: 'stt', width: 50, render: (_, __, i) => i + 1 },
-                { title: 'Container No', dataIndex: 'containerNo', key: 'containerNo', width: 160 },
+                { title: 'Container No', dataIndex: 'containerNo', key: 'containerNo', width: 160,
+                  render: (v, r) => isDup(r)
+                    ? <span style={{ color: '#cf1322', fontWeight: 600 }}>{v} <Tag color="red">Trùng</Tag></span>
+                    : v,
+                },
                 { title: 'Hãng tàu', dataIndex: 'shippingLine', key: 'shippingLine', width: 130 },
                 { title: 'Size', dataIndex: 'size', key: 'size', width: 70 },
                 { title: 'Năm', dataIndex: 'year', key: 'year', width: 60 },
                 {
                   title: 'List tàu', key: 'shippingLists', width: 180,
                   render: (_, r) => {
-                    const names = getShippingListNamesArray(r.containerNo)
+                    const cn = String(r.containerNo || '').toUpperCase().trim()
+                    const names = createSlDupMap[cn]?.length ? createSlDupMap[cn] : getShippingListNamesArray(r.containerNo)
                     return names.length ? names.map((name, i) => <Tag key={i} color="geekblue" style={{ marginBottom: 2 }}>{name}</Tag>) : <span className="text-gray-400">--</span>
                   },
                 },
                 {
-                  title: 'DA SUA CHUA', key: 'dscGroup', width: 150,
-                  render: (_, r) => renderMultiTag(r.dsc || r.choHtxnDvs || r.sc, 'green'),
+                  title: 'List tàu', key: 'shippingLists', width: 180,
+                  render: (_, r) => {
+                    const cn = String(r.containerNo || '').toUpperCase().trim()
+                    const names = createSlDupMap[cn]?.length ? createSlDupMap[cn] : getShippingListNamesArray(r.containerNo)
+                    return names.length ? names.map((name, i) => <Tag key={i} color="geekblue" style={{ marginBottom: 2 }}>{name}</Tag>) : <span className="text-gray-400">--</span>
+                  },
                 },
-                { title: 'XU LI LAI', dataIndex: 'xuLiLai', key: 'xuLiLai', width: 100, render: v => renderMultiTag(v, 'red') },
-                { title: 'DA VE SINH', dataIndex: 'vsDvs', key: 'vsDvs', width: 100, render: v => renderMultiTag(v, 'blue') },
                 {
                   title: '', key: 'action', width: 50,
-                  render: (_, __, index) => (
+                  render: (_, record) => (
                     <Popconfirm title="Xóa?" onConfirm={() => {
-                      setCreateSlItems(prev => prev.filter((_, i) => i !== index))
+                      setCreateSlItems(prev => prev.filter(i => i._tempId !== record._tempId))
                     }} okText="Xóa" cancelText="Hủy">
                       <Button type="text" danger size="small" icon={<DeleteOutlined />} />
                     </Popconfirm>
@@ -2641,13 +2508,6 @@ function LockProduction() {
                     { title: 'Container No', dataIndex: 'containerNo', key: 'containerNo', width: 160 },
                     { title: 'Hãng tàu', dataIndex: 'shippingLine', key: 'shippingLine', width: 140 },
                     { title: 'Size', dataIndex: 'size', key: 'size', width: 70 },
-                    { title: 'Năm', dataIndex: 'year', key: 'year', width: 60 },
-                    {
-                      title: 'DA SUA CHUA', key: 'dscGroup', width: 150,
-                      render: (_, r) => renderMultiTag(r.dsc || r.choHtxnDvs || r.sc, 'green'),
-                    },
-                    { title: 'XU LI LAI', dataIndex: 'xuLiLai', key: 'xuLiLai', width: 100, render: v => renderMultiTag(v, 'red') },
-                    { title: 'DA VE SINH', dataIndex: 'vsDvs', key: 'vsDvs', width: 100, render: v => renderMultiTag(v, 'blue') },
                     {
                       title: '', key: 'action', width: 50,
                       render: (_, record) => (
@@ -2661,78 +2521,6 @@ function LockProduction() {
               </>
             )
           })()}
-      </Modal>
-
-      <Modal
-        title="Phân loại từ ghi chú"
-        open={classifyOpen}
-        onCancel={() => setClassifyOpen(false)}
-        footer={[
-          <Button key="save" icon={<SaveOutlined />} onClick={handleSaveKeywords} loading={savingKeywords}>Lưu từ khóa</Button>,
-          <Button key="cancel" onClick={() => setClassifyOpen(false)}>Hủy</Button>,
-          <Button key="apply" type="primary" icon={<CheckCircleOutlined />} onClick={handleApplyClassify} loading={classifySubmitting}>Áp dụng</Button>,
-        ]}
-        width={800}
-      >
-        <Row gutter={[16, 16]}>
-          <Col span={8}>
-            <div className="border rounded p-3" style={{ minHeight: 300 }}>
-              <h4 className="font-medium text-green-700 mb-2">DA SUA CHUA</h4>
-              <div className="flex gap-1 mb-2 flex-wrap">
-                {keywordsDsc.map((kw, i) => (
-                  <Tag key={i} closable onClose={() => setKeywordsDsc(p => p.filter((_, j) => j !== i))} color="green">{kw}</Tag>
-                ))}
-              </div>
-              <Input.Search
-                placeholder="Thêm từ khóa..."
-                value={kwInputDsc}
-                onChange={e => setKwInputDsc(e.target.value)}
-                onSearch={v => { if (v.trim()) { setKeywordsDsc(p => [...p, v.trim()]); setKwInputDsc('') } }}
-                enterButton={<PlusOutlined />}
-                allowClear
-                onClear={() => setKwInputDsc('')}
-              />
-            </div>
-          </Col>
-          <Col span={8}>
-            <div className="border rounded p-3" style={{ minHeight: 300 }}>
-              <h4 className="font-medium text-red-700 mb-2">XU LI LAI</h4>
-              <div className="flex gap-1 mb-2 flex-wrap">
-                {keywordsXuLi.map((kw, i) => (
-                  <Tag key={i} closable onClose={() => setKeywordsXuLi(p => p.filter((_, j) => j !== i))} color="red">{kw}</Tag>
-                ))}
-              </div>
-              <Input.Search
-                placeholder="Thêm từ khóa..."
-                value={kwInputXuLi}
-                onChange={e => setKwInputXuLi(e.target.value)}
-                onSearch={v => { if (v.trim()) { setKeywordsXuLi(p => [...p, v.trim()]); setKwInputXuLi('') } }}
-                enterButton={<PlusOutlined />}
-                allowClear
-                onClear={() => setKwInputXuLi('')}
-              />
-            </div>
-          </Col>
-          <Col span={8}>
-            <div className="border rounded p-3" style={{ minHeight: 300 }}>
-              <h4 className="font-medium text-blue-700 mb-2">DA VE SINH</h4>
-              <div className="flex gap-1 mb-2 flex-wrap">
-                {keywordsVs.map((kw, i) => (
-                  <Tag key={i} closable onClose={() => setKeywordsVs(p => p.filter((_, j) => j !== i))} color="blue">{kw}</Tag>
-                ))}
-              </div>
-              <Input.Search
-                placeholder="Thêm từ khóa..."
-                value={kwInputVs}
-                onChange={e => setKwInputVs(e.target.value)}
-                onSearch={v => { if (v.trim()) { setKeywordsVs(p => [...p, v.trim()]); setKwInputVs('') } }}
-                enterButton={<PlusOutlined />}
-                allowClear
-                onClear={() => setKwInputVs('')}
-              />
-            </div>
-          </Col>
-        </Row>
       </Modal>
 
       <Modal
