@@ -86,18 +86,30 @@ const formatDateValue = (v) => {
 
 const toDayjsValue = (v) => {
   if (v === null || v === undefined || v === '') return null
-  if (dayjs.isDayjs(v)) return v
-  if (v instanceof Date) return dayjs(v)
+  if (dayjs.isDayjs(v)) return v.isValid() ? v : null
+  if (v instanceof Date) {
+    const d = dayjs(v)
+    return d.isValid() ? d : null
+  }
   if (typeof v === 'number' && v > 20000 && v < 80000) {
     const d = XLSX.SSF.parse_date_code(v)
     if (d) return dayjs(new Date(d.y, d.m - 1, d.d))
   }
   const s = String(v).trim()
-  const m = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/)
+  if (!s) return null
+  // dd/mm/yyyy, dd-mm-yyyy, dd.mm.yyyy (also 2-digit year)
+  const m = s.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})$/)
   if (m) {
     let y = Number(m[3])
     if (y < 100) y += 2000
-    return dayjs(new Date(y, Number(m[2]) - 1, Number(m[1])))
+    const d = dayjs(new Date(y, Number(m[2]) - 1, Number(m[1])))
+    return d.isValid() ? d : null
+  }
+  // yyyy-mm-dd or yyyy/mm/dd
+  const iso = s.match(/^(\d{4})[./-](\d{1,2})[./-](\d{1,2})/)
+  if (iso) {
+    const d = dayjs(new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3])))
+    return d.isValid() ? d : null
   }
   const d = dayjs(s)
   return d.isValid() ? d : null
@@ -201,12 +213,29 @@ const parseRows = (aoa) => {
     }))
 }
 
-const tableColumns = (onEdit, onDelete) => [
+const isEmptyDateValue = (v) => {
+  const s = String(v ?? '').trim()
+  if (!s) return true
+  if (s === '-' || s === '--' || s === '0') return true
+  return false
+}
+
+const renderNAprCell = (record) => {
+  const aprRaw = record?.nApr
+  const aprText = String(aprRaw ?? '').trim()
+  if (!isEmptyDateValue(aprRaw)) return aprText
+  const bg = toDayjsValue(record?.nBg)
+  if (!bg) return <Tag color="default">Chờ Báo Giá</Tag>
+  const days = Math.max(0, dayjs().startOf('day').diff(bg.startOf('day'), 'day'))
+  return <Tag color={days < 3 ? 'green' : 'red'}>{days} ngày</Tag>
+}
+
+const tableColumns = (onEdit, onDelete, opts = {}) => [
   { title: 'STT', key: 'stt', width: 55, fixed: 'left', render: (_, __, i) => i + 1 },
   { title: 'CONT', dataIndex: 'containerNo', key: 'containerNo', width: 165, fixed: 'left', ellipsis: true, onCell: () => ({ style: { whiteSpace: 'nowrap' } }) },
   { title: 'SZTP', dataIndex: 'sztp', key: 'sztp', width: 80, align: 'center' },
   { title: 'N - BG', dataIndex: 'nBg', key: 'nBg', width: 110, align: 'center' },
-  { title: 'N - APR', dataIndex: 'nApr', key: 'nApr', width: 110, align: 'center' },
+  { title: 'N - APR', dataIndex: 'nApr', key: 'nApr', width: 130, align: 'center', render: (v, record) => (opts.showAgeChip ? renderNAprCell(record) : v) },
   { title: 'N - COMPLETE', dataIndex: 'nComplete', key: 'nComplete', width: 130, align: 'center' },
   { title: 'N - SC', dataIndex: 'nSc', key: 'nSc', width: 115, align: 'center' },
   { title: 'REMARK', dataIndex: 'remark', key: 'remark', width: 110, ellipsis: true, render: v => (v ? normalizeRemark(v) : '-') },
@@ -1028,10 +1057,10 @@ function SanLuongHT() {
     message.success(`Xuất Excel thành công (${rows.length} dòng)`)
   }
 
-  const renderTable = (data, emptyText) => (
+  const renderTable = (data, emptyText, opts = {}) => (
     <Table
       rowKey="_id"
-      columns={tableColumns(openEdit, handleDelete)}
+      columns={tableColumns(openEdit, handleDelete, { showAgeChip: true, ...opts })}
       dataSource={data}
       loading={loading}
       size="small"
@@ -1176,7 +1205,7 @@ function SanLuongHT() {
             {
               key: 'incomplete',
               label: `CHƯA HOÀN TẤT (${incompleteItems.length})`,
-              children: renderTable(filteredIncomplete, 'Không có container chưa hoàn tất.'),
+              children: renderTable(filteredIncomplete, 'Không có container chưa hoàn tất.', { showAgeChip: true }),
             },
           ]}
         />
@@ -1267,7 +1296,7 @@ function SanLuongHT() {
         title={<Space><TranslationOutlined style={{ color: '#722ed1' }} /><span>Tra kết quả chuyển EST</span></Space>}
         open={estOpen}
         onCancel={() => { setEstOpen(false); setEstSelected([]) }}
-        width={1000}
+        width="95%"
         destroyOnHidden
         footer={[
           <Button key="cancel" onClick={() => { setEstOpen(false); setEstSelected([]) }}>Hủy</Button>,
@@ -1497,7 +1526,7 @@ function SanLuongHT() {
         title={<Space><FileExcelOutlined style={{ color: '#08979c' }} /><span>Xem trước import{previewFileName ? ` - ${previewFileName}` : ''}</span></Space>}
         open={previewOpen}
         onCancel={closePreview}
-        width={1320}
+        width="95%"
         destroyOnHidden
         footer={[
           <Button key="cancel" onClick={closePreview}>Hủy</Button>,
