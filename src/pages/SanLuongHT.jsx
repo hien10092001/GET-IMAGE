@@ -67,6 +67,13 @@ const EXPORT_COLUMNS = [
 
 const pad = (n) => String(n).padStart(2, '0')
 
+const KIND_OPTIONS = [
+  { key: 'dry', label: 'SL KHÔ' },
+  { key: 'reefer', label: 'SL LẠNH' },
+]
+
+const kindOf = (item) => (item?.kind === 'reefer' ? 'reefer' : 'dry')
+
 const formatDateValue = (v) => {
   if (v === null || v === undefined || v === '') return ''
   if (v instanceof Date) {
@@ -260,10 +267,11 @@ const tableColumns = (onEdit, onDelete, opts = {}) => [
 
 function SanLuongHT() {
   const [items, setItems] = useState([])
+  const [activeKind, setActiveKind] = useState('dry')
   const [search, setSearch] = useState('')
   const [completeRange, setCompleteRange] = useState(null)
   const [remarkFilter, setRemarkFilter] = useState([])
-  const [fileName, setFileName] = useState('')
+  const [fileNames, setFileNames] = useState({})
   const [loading, setLoading] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [modalOpen, setModalOpen] = useState(false)
@@ -297,6 +305,23 @@ function SanLuongHT() {
   const [previewItChecks, setPreviewItChecks] = useState({})
   const [form] = Form.useForm()
   const [bulkForm] = Form.useForm()
+
+  const kindItems = useMemo(
+    () => items.filter(i => kindOf(i) === activeKind),
+    [items, activeKind]
+  )
+
+  const kindCounts = useMemo(() => {
+    const counts = { dry: 0, reefer: 0 }
+    items.forEach(i => { counts[kindOf(i)]++ })
+    return counts
+  }, [items])
+
+  const changeKind = (key) => {
+    setActiveKind(key)
+    setSelectedRowKeys([])
+    setActiveView('all')
+  }
 
   const fetchItems = () => {
     queueMicrotask(() => setLoading(true))
@@ -391,7 +416,7 @@ function SanLuongHT() {
       }
       if (!rows.length) throw new Error('File không có dòng dữ liệu nào')
       const estMap = new Map(estRows.map(r => [r.container, r]))
-      const existingMap = new Map(items.map(i => [String(i.containerNo || '').toUpperCase(), i]))
+      const existingMap = new Map(kindItems.map(i => [String(i.containerNo || '').toUpperCase(), i]))
       const stamp = Date.now()
       const previewData = rows.map((r, index) => {
         const estRow = estMap.get(r.containerNo)
@@ -431,7 +456,7 @@ function SanLuongHT() {
   const filtered = useMemo(() => {
     const q = search.trim().toUpperCase()
     const [from, to] = completeRange || []
-    return items.filter(i => {
+    return kindItems.filter(i => {
       if (from && to) {
         const d = toDayjsValue(i.nComplete)
         if (!d || d.isBefore(from, 'day') || d.isAfter(to, 'day')) return false
@@ -442,20 +467,20 @@ function SanLuongHT() {
         String(i.remark || '').toUpperCase().includes(q) ||
         String(i.chiTietSc || '').toUpperCase().includes(q)
     })
-  }, [items, search, completeRange, remarkFilter])
+  }, [kindItems, search, completeRange, remarkFilter])
 
   const remarkOptions = useMemo(() => {
     const set = new Set(REMARK_OPTIONS)
-    items.forEach(i => {
+    kindItems.forEach(i => {
       const r = normalizeRemark(i.remark)
       if (r) set.add(r)
     })
     return [...set].sort().map(v => ({ value: v, label: v }))
-  }, [items])
+  }, [kindItems])
 
   const incompleteItems = useMemo(
-    () => items.filter(i => !String(i.nComplete || '').trim() && !String(i.nSc || '').trim()),
-    [items]
+    () => kindItems.filter(i => !String(i.nComplete || '').trim() && !String(i.nSc || '').trim()),
+    [kindItems]
   )
 
   const filteredIncomplete = useMemo(
@@ -471,14 +496,16 @@ function SanLuongHT() {
   )
 
   const selectedItems = useMemo(
-    () => items.filter(i => selectedRowKeys.includes(i._id)),
-    [items, selectedRowKeys]
+    () => kindItems.filter(i => selectedRowKeys.includes(i._id)),
+    [kindItems, selectedRowKeys]
   )
 
   const existingConts = useMemo(
-    () => new Set(items.map(i => String(i.containerNo || '').toUpperCase())),
-    [items]
+    () => new Set(kindItems.map(i => String(i.containerNo || '').toUpperCase())),
+    [kindItems]
   )
+
+  const contIsExisting = (value) => existingConts.has(String(value || '').trim().toUpperCase())
 
   const previewFiltered = useMemo(() => {
     const q = previewSearch.trim().toUpperCase()
@@ -559,6 +586,7 @@ function SanLuongHT() {
     try {
       const res = await api.post('/sanluong-ht/import', {
         items: rowsToSave.map(row => ({
+          kind: activeKind,
           containerNo: row.containerNo,
           nBg: row.nBg,
           nApr: row.nApr,
@@ -571,7 +599,7 @@ function SanLuongHT() {
       })
       setItems(res.data.items || [])
       setSelectedRowKeys([])
-      setFileName(previewFileName)
+      setFileNames(prev => ({ ...prev, [activeKind]: previewFileName }))
       message.success(`Đã lưu ${res.data.imported} container từ ${previewFileName}`)
       closePreview()
     } catch (e) {
@@ -584,13 +612,19 @@ function SanLuongHT() {
   const previewColumns = [
     {
       title: 'CONT', dataIndex: 'containerNo', key: 'containerNo', width: 150, fixed: 'left',
-      render: (v, row) => (
-        <Input
-          size="small"
-          value={v}
-          onChange={e => updatePreviewRow(row._key, { containerNo: e.target.value.toUpperCase() })}
-        />
-      ),
+      onCell: (row) => (contIsExisting(row.containerNo) ? { style: { background: '#fff1f0' } } : {}),
+      render: (v, row) => {
+        const dup = contIsExisting(v)
+        return (
+          <Input
+            size="small"
+            value={v}
+            status={dup ? 'error' : undefined}
+            style={dup ? { background: '#fff1f0', color: '#cf1322', fontWeight: 600 } : undefined}
+            onChange={e => updatePreviewRow(row._key, { containerNo: e.target.value.toUpperCase() })}
+          />
+        )
+      },
     },
     {
       title: 'N - BG', dataIndex: 'nBg', key: 'nBg', width: 105,
@@ -709,7 +743,13 @@ function SanLuongHT() {
   }
 
   const estColumns = [
-    { title: 'CONT', dataIndex: 'container', key: 'container', width: 150, fixed: 'left' },
+    {
+      title: 'CONT', dataIndex: 'container', key: 'container', width: 150, fixed: 'left',
+      onCell: (r) => (contIsExisting(r.container) ? { style: { background: '#fff1f0' } } : {}),
+      render: (v) => (contIsExisting(v)
+        ? <span style={{ color: '#cf1322', fontWeight: 700 }}>{v}</span>
+        : v),
+    },
     { title: 'SIZE', dataIndex: 'size', key: 'size', width: 80, align: 'center' },
     {
       title: 'NGÀY VÀO', dataIndex: 'dateInYard', key: 'dateInYard', width: 150, align: 'center',
@@ -799,7 +839,7 @@ function SanLuongHT() {
 
   const handleAddFromEst = async () => {
     if (!estSelected.length) return
-    const byCont = new Map(items.map(i => [String(i.containerNo || '').toUpperCase(), i]))
+    const byCont = new Map(kindItems.map(i => [String(i.containerNo || '').toUpperCase(), i]))
     const updates = []
     const inserts = []
     estRows
@@ -808,6 +848,7 @@ function SanLuongHT() {
         const existing = byCont.get(r.container)
         const nBg = formatDateValue(r.dateInYard)
         const base = {
+          kind: activeKind,
           containerNo: r.container,
           nBg,
           sztp: String(r.size ?? '').trim(),
@@ -886,6 +927,7 @@ function SanLuongHT() {
     try {
       const values = await form.validateFields()
       const payload = {
+        kind: editing ? kindOf(editing) : activeKind,
         containerNo: String(values.containerNo || '').trim().toUpperCase(),
         nBg: dateValueToText(values.nBg),
         nApr: dateValueToText(values.nApr),
@@ -940,7 +982,7 @@ function SanLuongHT() {
   }
 
   const openBulkDates = () => {
-    const rows = items.filter(i => selectedRowKeys.includes(i._id))
+    const rows = kindItems.filter(i => selectedRowKeys.includes(i._id))
     const info = {}
     const switches = {}
     for (const f of BULK_DATE_FIELDS) {
@@ -1085,8 +1127,18 @@ function SanLuongHT() {
     <Space direction="vertical" size="middle" className="w-full">
       <Card
         title={<Space><FileExcelOutlined style={{ color: '#08979c' }} /><span>Sản lượng HT</span></Space>}
-        extra={fileName ? <Tag color="cyan">{fileName}</Tag> : null}
+        extra={fileNames[activeKind] ? <Tag color="cyan">{fileNames[activeKind]}</Tag> : null}
       >
+        <Tabs
+          activeKey={activeKind}
+          onChange={changeKind}
+          tabBarStyle={{ marginBottom: 0 }}
+          style={{ marginBottom: 16 }}
+          items={KIND_OPTIONS.map(opt => ({
+            key: opt.key,
+            label: `${opt.label} (${kindCounts[opt.key]})`,
+          }))}
+        />
         <Row gutter={[12, 12]} align="middle">
           <Col xs={24} md={9}>
             <Upload.Dragger
@@ -1142,14 +1194,14 @@ function SanLuongHT() {
               <Button
                 icon={<ExportOutlined />}
                 onClick={exportExcel}
-                disabled={!items.length}
+                disabled={!kindItems.length}
                 style={{ background: '#52c41a', borderColor: '#52c41a', color: '#fff' }}
               >
                 Xuất Excel{selectedRowKeys.length > 0 ? ` (${selectedRowKeys.length})` : ''}
               </Button>
             </Space>
             <div className="mt-2 flex flex-wrap gap-2 items-center">
-              <Tag color="cyan">Tổng: {items.length}</Tag>
+              <Tag color="cyan">Tổng: {kindItems.length}</Tag>
               <Tag color="blue">Hiển thị: {visibleItems.length}</Tag>
               <Tag color="orange">Chưa hoàn tất: {incompleteItems.length}</Tag>
               <Button
@@ -1199,7 +1251,7 @@ function SanLuongHT() {
           items={[
             {
               key: 'all',
-              label: `TỔNG SẢN LƯỢNG (${items.length})`,
+              label: `TỔNG SẢN LƯỢNG (${kindItems.length})`,
               children: renderTable(filtered, 'Chưa có dữ liệu. Tải file Excel TONG WHL để bắt đầu.'),
             },
             {
@@ -1317,6 +1369,7 @@ function SanLuongHT() {
           showIcon
           className="mb-3"
           message="Tải file EST ngay tại đây để chuyển đổi. Kết quả dùng để tra cứu và thêm vào sản lượng, không phụ thuộc tab Chuyển EST."
+          description={<span>CONT <span style={{ background: '#fff1f0', color: '#cf1322', fontWeight: 700, padding: '0 4px' }}>tô đỏ</span> là container đã có trong sản lượng HT (sẽ cập nhật khi thêm).</span>}
         />
         <Upload.Dragger
           accept=".xlsx,.xls"
@@ -1565,6 +1618,7 @@ function SanLuongHT() {
           showIcon
           className="mb-3"
           message="Có thể sửa trực tiếp từng ô, xóa dòng, bỏ chọn dòng. Dòng 'Đã có' tắt switch sẽ giữ nguyên dữ liệu cũ. TIEN - APR luôn được giữ nguyên khi import."
+          description={<span>CONT <span style={{ background: '#fff1f0', color: '#cf1322', fontWeight: 700, padding: '0 4px' }}>tô đỏ</span> là container đã có trong sản lượng HT.</span>}
         />
         <Table
           rowKey="_key"

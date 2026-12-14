@@ -1,6 +1,12 @@
 import mongoose from 'mongoose'
 
 const sanLuongHTSchema = new mongoose.Schema({
+  kind: {
+    type: String,
+    enum: ['dry', 'reefer'],
+    default: 'dry',
+    index: true,
+  },
   containerNo: {
     type: String,
     required: true,

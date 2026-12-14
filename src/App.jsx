@@ -8,7 +8,6 @@ import { scopeForTab, loadSessions, activateSession, clearSession, requiredUsern
 import './App.css'
 
 const EstTranslator = lazy(() => import('./pages/EstTranslator'))
-const StarCoolReader = lazy(() => import('./pages/StarCoolReader'))
 
 const { Dragger } = Upload
 const { Title, Text } = Typography
@@ -64,7 +63,6 @@ function App() {
     sanluonght: '#08979c',
     slscpad: '#fa8c16',
     est: '#2f54eb',
-    starcool: '#d4380d',
     depots: '#722ed1',
   }
 
@@ -106,7 +104,6 @@ function App() {
     { key: 'compress', icon: <CompressOutlined style={{ color: tabColors.compress }} />, label: <span style={{ color: activeTab === 'compress' ? tabColors.compress : undefined }}>Giảm size hình</span> },
     { key: 'rename', icon: <FolderOpenOutlined style={{ color: tabColors.rename }} />, label: <span style={{ color: activeTab === 'rename' ? tabColors.rename : undefined }}>Đổi tên thư mục</span> },
     { key: 'est', icon: <TranslationOutlined style={{ color: tabColors.est }} />, label: <span style={{ color: activeTab === 'est' ? tabColors.est : undefined }}>Chuyển EST</span> },
-    { key: 'starcool', icon: <ContainerOutlined style={{ color: tabColors.starcool }} />, label: <span style={{ color: activeTab === 'starcool' ? tabColors.starcool : undefined }}>Đọc StarCool</span> },
 {
       key: containerGroupKey,
       icon: <ContainerOutlined style={{ color: tabColors.containers }} />,
@@ -222,11 +219,6 @@ function App() {
             {activeTab === 'est' && (
               <Suspense fallback={<div className="p-8 text-center text-gray-400">Loading...</div>}>
                 <EstTranslator />
-              </Suspense>
-            )}
-            {activeTab === 'starcool' && (
-              <Suspense fallback={<div className="p-8 text-center text-gray-400">Loading...</div>}>
-                <StarCoolReader />
               </Suspense>
             )}
           </Content>

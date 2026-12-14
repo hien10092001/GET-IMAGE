@@ -6,7 +6,16 @@ const router = Router()
 
 router.use(authMiddleware, roleMiddleware('Admin'))
 
+const normalizeKind = (v) => (String(v || '').trim().toLowerCase() === 'reefer' ? 'reefer' : 'dry')
+
+const kindFilter = (kind) => (
+  kind === 'dry'
+    ? { $or: [{ kind: 'dry' }, { kind: { $exists: false } }, { kind: '' }, { kind: null }] }
+    : { kind: 'reefer' }
+)
+
 const normalizeItem = (item) => ({
+  kind: normalizeKind(item.kind),
   containerNo: String(item.containerNo || '').trim().toUpperCase(),
   nBg: String(item.nBg || '').trim(),
   nApr: String(item.nApr || '').trim(),
@@ -37,7 +46,7 @@ router.post('/import', authMiddleware, async (req, res) => {
     const uniqueMap = new Map()
     for (const raw of items) {
       const item = normalizeItem(raw)
-      if (item.containerNo) uniqueMap.set(item.containerNo, item)
+      if (item.containerNo) uniqueMap.set(`${item.kind}:${item.containerNo}`, item)
     }
     const normalized = [...uniqueMap.values()]
     if (!normalized.length) {
@@ -45,15 +54,16 @@ router.post('/import', authMiddleware, async (req, res) => {
     }
 
     const existingDocs = await SanLuongHT.find(
-      { containerNo: { $in: normalized.map(i => i.containerNo) } }
-    ).select('containerNo').lean()
-    const existingSet = new Set(existingDocs.map(d => d.containerNo))
+      { $or: normalized.map(i => ({ containerNo: i.containerNo, ...kindFilter(i.kind) })) }
+    ).select('kind containerNo').lean()
+    const existingSet = new Set(existingDocs.map(d => `${d.kind || 'dry'}:${d.containerNo}`))
 
     const maxOrderDoc = await SanLuongHT.findOne().sort({ order: -1 }).select('order').lean()
     let nextOrder = (maxOrderDoc?.order || 0) + 1
 
     const ops = normalized.map(item => {
       const fields = {
+        kind: item.kind,
         nBg: item.nBg,
         nApr: item.nApr,
         sztp: item.sztp,
@@ -62,8 +72,8 @@ router.post('/import', authMiddleware, async (req, res) => {
         remark: item.remark,
         chiTietSc: item.chiTietSc,
       }
-      if (existingSet.has(item.containerNo)) {
-        return { updateOne: { filter: { containerNo: item.containerNo }, update: { $set: fields } } }
+      if (existingSet.has(`${item.kind}:${item.containerNo}`)) {
+        return { updateOne: { filter: { containerNo: item.containerNo, ...kindFilter(item.kind) }, update: { $set: fields } } }
       }
       return { insertOne: { document: { ...item, order: nextOrder++ } } }
     })
