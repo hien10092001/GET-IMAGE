@@ -1,10 +1,10 @@
 ﻿import { useEffect, useMemo, useState } from 'react'
-import { Table, Button, Input, Space, Tag, Modal, Form, Row, Col, Card, Upload, Popconfirm, message, Tooltip, Alert, DatePicker, Select, Tabs, Switch, Checkbox, Segmented } from 'antd'
+import { Table, Button, Input, Space, Tag, Modal, Form, Row, Col, Card, Upload, Popconfirm, message, Tooltip, Alert, DatePicker, Select, Tabs, Switch, Checkbox, Segmented, Dropdown } from 'antd'
 import {
   PlusOutlined, DeleteOutlined, EditOutlined, ExportOutlined,
   UploadOutlined, SearchOutlined, FileExcelOutlined, SaveOutlined, CopyOutlined,
   TranslationOutlined, CalendarOutlined, DollarOutlined, CheckSquareOutlined,
-  EyeOutlined,
+  EyeOutlined, DownOutlined,
 } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import api from '../services/api'
@@ -415,6 +415,7 @@ function SanLuongHT() {
   const [saving, setSaving] = useState(false)
   const [selectedRowKeys, setSelectedRowKeys] = useState([])
   const [activeView, setActiveView] = useState('all')
+  const [bulkAction, setBulkAction] = useState(null)
   const [bulkOpen, setBulkOpen] = useState(false)
   const [bulkSaving, setBulkSaving] = useState(false)
   const [tienBulkOpen, setTienBulkOpen] = useState(false)
@@ -1637,29 +1638,65 @@ function SanLuongHT() {
               {selectedRowKeys.length > 0 && (
                 <>
                   <Tag color="orange">Đã chọn: {selectedRowKeys.length}</Tag>
-                  <Button size="small" type="primary" icon={<CalendarOutlined />} onClick={openBulkDates}>
-                    Cập nhật ngày
-                  </Button>
-                  <Button size="small" icon={<DollarOutlined />} onClick={openBulkTienApr}>
-                    TIEN - APR
-                  </Button>
-                  <Button size="small" icon={<CopyOutlined />} onClick={copySelected}>
-                    Copy {selectedRowKeys.length} dòng
-                  </Button>
-                  <Button size="small" icon={<CopyOutlined />} onClick={copyBaoGiaSelected}>
-                    Copy mẫu báo giá
-                  </Button>
-                  <Popconfirm
-                    title={`Xóa ${selectedRowKeys.length} dòng đã chọn?`}
-                    onConfirm={handleDeleteMany}
-                    okText="Xóa"
-                    cancelText="Hủy"
-                  >
-                    <Button size="small" danger icon={<DeleteOutlined />}>
-                      Xóa {selectedRowKeys.length} dòng
-                    </Button>
-                  </Popconfirm>
-                  <Button size="small" onClick={() => setSelectedRowKeys([])}>Bỏ chọn</Button>
+                  {(() => {
+                    const actionOptions = [
+                      { key: 'updateDates', label: 'Cập nhật ngày', icon: <CalendarOutlined /> },
+                      { key: 'updateTienApr', label: 'TIEN - APR', icon: <DollarOutlined /> },
+                      { key: 'copyRows', label: `Copy ${selectedRowKeys.length} dòng`, icon: <CopyOutlined /> },
+                      { key: 'copyBaoGia', label: 'Copy mẫu báo giá', icon: <CopyOutlined /> },
+                      { key: 'deleteRows', label: `Xóa ${selectedRowKeys.length} dòng`, icon: <DeleteOutlined />, danger: true },
+                    ]
+                    const current = actionOptions.find(o => o.key === bulkAction)
+                    const runAction = async () => {
+                      if (bulkAction === 'updateDates') openBulkDates()
+                      else if (bulkAction === 'updateTienApr') openBulkTienApr()
+                      else if (bulkAction === 'copyRows') await copySelected()
+                      else if (bulkAction === 'copyBaoGia') await copyBaoGiaSelected()
+                    }
+                    const mainButton = (
+                      <Button
+                        size="small"
+                        type="primary"
+                        danger={bulkAction === 'deleteRows'}
+                        icon={current?.icon}
+                        disabled={!bulkAction}
+                        onClick={bulkAction === 'deleteRows' ? undefined : runAction}
+                        style={{ minWidth: 170, textAlign: 'left' }}
+                      >
+                        {current?.label || 'Chọn chức năng'}
+                      </Button>
+                    )
+                    return (
+                      <Space.Compact size="small">
+                        {bulkAction === 'deleteRows' ? (
+                          <Popconfirm
+                            title={`Xóa ${selectedRowKeys.length} dòng đã chọn?`}
+                            onConfirm={async () => { await handleDeleteMany(); setBulkAction(null) }}
+                            okText="Xóa"
+                            cancelText="Hủy"
+                          >
+                            {mainButton}
+                          </Popconfirm>
+                        ) : mainButton}
+                        <Dropdown
+                          trigger={['click']}
+                          menu={{
+                            selectedKeys: bulkAction ? [bulkAction] : [],
+                            items: actionOptions.map(o => ({
+                              key: o.key,
+                              label: o.label,
+                              icon: o.icon,
+                              danger: o.danger,
+                            })),
+                            onClick: ({ key }) => setBulkAction(key),
+                          }}
+                        >
+                          <Button size="small" icon={<DownOutlined />} />
+                        </Dropdown>
+                      </Space.Compact>
+                    )
+                  })()}
+                  <Button size="small" onClick={() => { setSelectedRowKeys([]); setBulkAction(null) }}>Bỏ chọn</Button>
                 </>
               )}
             </div>
