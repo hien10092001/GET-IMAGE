@@ -34,6 +34,7 @@ const HEADER_ALIASES = [
   { key: 'LTH', aliases: ['lth', 'dài', 'length', 'len'] },
   { key: 'WDT', aliases: ['wdt', 'rộng', 'width', 'w'] },
   { key: 'QTY', aliases: ['qty', 'số lượng', 'sl'] },
+  { key: 'TOTAL', aliases: ['total', 'sub total', 'subtotal', 'amount', 'thành tiền'] },
 ]
 
 function normalize(s) {
@@ -272,6 +273,24 @@ export function convertDataRows(dataRows, colMap, settings) {
   return out
 }
 
+const isSubtotalRow = (row) => {
+  if (!Array.isArray(row)) return false
+  return row.some(cell => {
+    const n = normalize(cell)
+    return n === 'sub total' || n === 'subtotal' || n === 'total'
+  })
+}
+
+const parseMoneyValue = (v) => {
+  if (v === null || v === undefined || v === '') return ''
+  if (typeof v === 'number' && Number.isFinite(v)) return String(v)
+  const s = String(v).trim()
+  if (!s) return ''
+  // keep original-looking numeric strings; normalize comma decimal if needed
+  const cleaned = s.replace(/[^\d.,-]/g, '')
+  return cleaned || s
+}
+
 export async function convertEstFile(file, settings = loadEstSettings()) {
   const buf = await file.arrayBuffer()
   const wb = XLSX.read(buf, { type: 'array' })
@@ -288,7 +307,29 @@ export async function convertEstFile(file, settings = loadEstSettings()) {
     const idx = colMap[k]
     return idx === undefined ? '' : (r[idx] === undefined ? '' : r[idx])
   }
+
+  // collect SUB TOTAL per container before filtering detail rows
+  const subtotals = {}
+  let lastContainer = ''
+  for (const r of rows.slice(hi + 1)) {
+    const c = String(val(r, 'CONTAINER')).trim().toUpperCase()
+    if (c) lastContainer = c
+    if (!isSubtotalRow(r)) continue
+    const container = c || lastContainer
+    if (!container) continue
+    let totalVal = parseMoneyValue(val(r, 'TOTAL'))
+    if (!totalVal) {
+      // fallback: pick rightmost numeric-looking cell
+      for (let i = r.length - 1; i >= 0; i--) {
+        const mv = parseMoneyValue(r[i])
+        if (mv && /-?\d/.test(mv)) { totalVal = mv; break }
+      }
+    }
+    if (totalVal) subtotals[container] = totalVal
+  }
+
   const raw = rows.slice(hi + 1).filter(r => {
+    if (isSubtotalRow(r)) return false
     const c = String(val(r, 'CONTAINER')).trim()
     const cc = String(val(r, 'COMCODE')).trim()
     const it = String(val(r, 'IT')).trim()
@@ -312,10 +353,10 @@ export async function convertEstFile(file, settings = loadEstSettings()) {
     data.push(out)
   }
   const converted = convertDataRows(data, colMap, settings)
-  return { converted, headers: headerRow, colMap, dataRows: data }
+  return { converted, headers: headerRow, colMap, dataRows: data, subtotals }
 }
 
-export function aggregateEstResults(results) {
+export function aggregateEstResults(results, subtotals = {}) {
   const map = new Map()
   for (const r of results || []) {
     const container = String(r.container || '').trim().toUpperCase()
@@ -327,6 +368,7 @@ export function aggregateEstResults(results) {
         size: r.size || '',
         dateInYard: r.dateInYard ?? '',
         vessel: r.vessel || '',
+        subTotal: subtotals[container] || '',
         subs: [],
         seen: new Set(),
       })
@@ -335,6 +377,7 @@ export function aggregateEstResults(results) {
     if (!entry.size && r.size) entry.size = r.size
     if (!entry.dateInYard && r.dateInYard !== undefined && r.dateInYard !== '') entry.dateInYard = r.dateInYard
     if (!entry.vessel && r.vessel) entry.vessel = r.vessel
+    if (!entry.subTotal && subtotals[container]) entry.subTotal = subtotals[container]
     const subs = r.subs && r.subs.length ? r.subs : [{ it: r.it, line: r.line }]
     for (const s of subs) {
       const line = String(s?.line ?? '').trim()
@@ -343,12 +386,28 @@ export function aggregateEstResults(results) {
       entry.subs.push({ it: String(s.it ?? '').trim(), line })
     }
   }
+  // include containers that only appear via subtotal rows
+  for (const [container, subTotal] of Object.entries(subtotals || {})) {
+    const key = String(container || '').trim().toUpperCase()
+    if (!key || map.has(key)) continue
+    map.set(key, {
+      key,
+      container: key,
+      size: '',
+      dateInYard: '',
+      vessel: '',
+      subTotal: String(subTotal ?? '').trim(),
+      subs: [],
+      seen: new Set(),
+    })
+  }
   return [...map.values()].map(e => ({
     key: e.key,
     container: e.container,
     size: e.size,
     dateInYard: e.dateInYard,
     vessel: e.vessel,
+    subTotal: e.subTotal || subtotals[e.container] || '',
     subs: e.subs,
     it: e.subs.map(s => s.it).filter(Boolean).join(' | '),
     line: e.subs.map(s => s.line).join(' | '),

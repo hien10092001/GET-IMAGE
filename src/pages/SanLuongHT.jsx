@@ -36,6 +36,43 @@ const estRowLineText = (row) => {
   return `${main ? `${main} | ` : ''}KO APP:(${dropped.join(' | ')})`
 }
 
+const parseChiTietBgItems = (value) => {
+  const raw = String(value ?? '').trim()
+  if (!raw) return []
+  const koMatch = raw.match(/KO APP:\((.*)\)\s*$/i)
+  const mainRaw = koMatch ? raw.slice(0, koMatch.index).trim() : raw
+  const droppedRaw = koMatch ? koMatch[1] : ''
+  const splitParts = (s) => String(s || '')
+    .split('|')
+    .map(x => x.trim())
+    .filter(Boolean)
+  const kept = splitParts(mainRaw).map(line => ({ line, checked: true }))
+  const dropped = splitParts(droppedRaw).map(line => ({ line, checked: false }))
+  const items = [...kept, ...dropped]
+  // dedupe by line keeping first
+  const seen = new Set()
+  return items.filter(it => {
+    const key = it.line.toUpperCase()
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
+const buildChiTietTextFromItems = (items, checks) => {
+  const kept = []
+  const dropped = []
+  items.forEach((it, i) => {
+    const line = String(it?.line ?? '').trim()
+    if (!line) return
+    if (checks?.[i] === false) dropped.push(line)
+    else kept.push(line)
+  })
+  const main = kept.join(' | ')
+  if (!dropped.length) return main
+  return `${main ? `${main} | ` : ''}KO APP:(${dropped.join(' | ')})`
+}
+
 const renderChiTietSc = (v) => {
   const s = String(v ?? '')
   const idx = s.indexOf('KO APP:(')
@@ -406,6 +443,9 @@ function SanLuongHT() {
   const [form] = Form.useForm()
   const [bulkForm] = Form.useForm()
   const [tabForm] = Form.useForm()
+  const [editItOpen, setEditItOpen] = useState(false)
+  const [editItItems, setEditItItems] = useState([])
+  const [editItChecks, setEditItChecks] = useState({})
 
   const activeTab = useMemo(
     () => tabs.find(t => String(t._id) === String(activeTabId)) || tabs[0] || null,
@@ -544,8 +584,8 @@ function SanLuongHT() {
       let rows = []
       if (isEstFile) {
         try {
-          const { converted } = await convertEstFile(file, loadEstSettings())
-          rows = aggregateEstResults(converted)
+          const { converted, subtotals } = await convertEstFile(file, loadEstSettings())
+          rows = aggregateEstResults(converted, subtotals)
             .map(r => ({
               containerNo: String(r.container || '').trim().toUpperCase(),
               nBg: formatDateValue(r.dateInYard),
@@ -554,7 +594,10 @@ function SanLuongHT() {
               nComplete: '',
               nSc: '',
               remark: DEFAULT_REMARK,
-              chiTietSc: estRowLineText(r),
+              tienApr: String(r.subTotal ?? '').trim(),
+              tienHt: '',
+              chiTietSc: '',
+              chiTietBg: estRowLineText(r),
               subs: r.subs || [],
               itChecks: {},
             }))
@@ -592,8 +635,8 @@ function SanLuongHT() {
           remark: normalizeRemark(r.remark || existing.remark),
           tienApr: r.tienApr || existing.tienApr || '',
           tienHt: r.tienHt || existing.tienHt || '',
-          chiTietSc: line || r.chiTietSc || existing.chiTietSc || '',
-          chiTietBg: r.chiTietBg || existing.chiTietBg || '',
+          chiTietSc: r.chiTietSc || existing.chiTietSc || '',
+          chiTietBg: line || r.chiTietBg || existing.chiTietBg || '',
           subs,
           itChecks,
         }
@@ -725,10 +768,39 @@ function SanLuongHT() {
     if (previewItRow?.subs?.length) {
       updatePreviewRow(previewItKey, {
         itChecks: previewItChecks,
-        chiTietSc: estRowLineText({ subs: previewItRow.subs, itChecks: previewItChecks }),
+        chiTietBg: estRowLineText({ subs: previewItRow.subs, itChecks: previewItChecks }),
       })
     }
     setPreviewItKey(null)
+  }
+
+  const openEditItFromBg = () => {
+    const bg = form.getFieldValue('chiTietBg')
+    const items = parseChiTietBgItems(bg)
+    if (!items.length) {
+      message.warning('CHI TIẾT BG chưa có dữ liệu để tách IT')
+      return
+    }
+    const sc = String(form.getFieldValue('chiTietSc') || '').trim().toUpperCase()
+    const checks = {}
+    items.forEach((it, i) => {
+      if (sc) {
+        checks[i] = sc.includes(String(it.line || '').trim().toUpperCase())
+      } else {
+        checks[i] = it.checked !== false
+      }
+    })
+    setEditItItems(items)
+    setEditItChecks(checks)
+    setEditItOpen(true)
+  }
+
+  const applyEditIt = async () => {
+    const text = buildChiTietTextFromItems(editItItems, editItChecks)
+    form.setFieldsValue({ chiTietSc: text })
+    setEditItOpen(false)
+    // persist immediately so "Cập nhật CHI TIẾT SC" actually saves to the container
+    await handleSave()
   }
 
   const savePreviewImport = async () => {
@@ -958,7 +1030,11 @@ function SanLuongHT() {
       ),
     },
     {
-      title: 'CHI TIẾT SC', dataIndex: 'line', key: 'line', width: 420,
+      title: 'TIEN - APR (SUB TOTAL)', dataIndex: 'subTotal', key: 'subTotal', width: 140, align: 'right',
+      render: (v) => v || '-',
+    },
+    {
+      title: 'CHI TIẾT BG', dataIndex: 'line', key: 'line', width: 420,
       render: (_, r) => {
         const { kept, dropped } = estRowLines(r)
         return (
@@ -1002,8 +1078,8 @@ function SanLuongHT() {
   const handleEstUpload = async (file) => {
     setEstUploading(true)
     try {
-      const { converted } = await convertEstFile(file, loadEstSettings())
-      const rows = aggregateEstResults(converted)
+      const { converted, subtotals } = await convertEstFile(file, loadEstSettings())
+      const rows = aggregateEstResults(converted, subtotals)
         .map(r => ({ ...r, remark: DEFAULT_REMARK, updateExisting: true }))
       setEstRows(rows)
       setEstSelected([])
@@ -1035,7 +1111,9 @@ function SanLuongHT() {
           nBg,
           sztp: String(r.size ?? '').trim(),
           remark: normalizeRemark(r.remark),
-          chiTietSc: estRowLineText(r),
+          tienApr: String(r.subTotal ?? '').trim(),
+          chiTietSc: '',
+          chiTietBg: estRowLineText(r),
         }
         if (existing && r.updateExisting !== false) {
           updates.push({
@@ -1043,10 +1121,10 @@ function SanLuongHT() {
             nBg: base.nBg || existing.nBg || '',
             sztp: base.sztp || existing.sztp || '',
             remark: normalizeRemark(base.remark || existing.remark),
-            chiTietSc: base.chiTietSc || existing.chiTietSc || '',
-            chiTietBg: existing.chiTietBg || '',
-            tienApr: existing.tienApr || '',
+            tienApr: base.tienApr || existing.tienApr || '',
             tienHt: existing.tienHt || '',
+            chiTietSc: existing.chiTietSc || '',
+            chiTietBg: base.chiTietBg || existing.chiTietBg || '',
             nApr: existing.nApr || '',
             nComplete: existing.nComplete || '',
             nSc: existing.nSc || '',
@@ -2184,7 +2262,50 @@ function SanLuongHT() {
           <Form.Item name="chiTietBg" label="CHI TIẾT BG">
             <Input.TextArea autoSize={{ minRows: 2, maxRows: 5 }} placeholder="Nhập chi tiết báo giá..." />
           </Form.Item>
+          <Button
+            icon={<CheckSquareOutlined />}
+            onClick={openEditItFromBg}
+            disabled={!editing}
+            block
+          >
+            Chọn IT từ CHI TIẾT BG → cập nhật CHI TIẾT SC
+          </Button>
         </Form>
+      </Modal>
+
+      <Modal
+        title={<Space><CheckSquareOutlined /><span>Chọn IT từ CHI TIẾT BG</span></Space>}
+        open={editItOpen}
+        onCancel={() => setEditItOpen(false)}
+        onOk={applyEditIt}
+        okText="Cập nhật CHI TIẾT SC"
+        cancelText="Hủy"
+        width={760}
+        destroyOnHidden
+      >
+        <Alert
+          className="mb-3"
+          type="info"
+          showIcon
+          message="Tick vào các IT muốn đưa sang CHI TIẾT SC. Bỏ tick sẽ đưa vào KO APP."
+        />
+        <Checkbox.Group
+          className="w-full"
+          value={editItItems.map((_, i) => i).filter(i => editItChecks[i] !== false)}
+          onChange={keys => {
+            const next = {}
+            editItItems.forEach((_, i) => { next[i] = keys.includes(i) })
+            setEditItChecks(next)
+          }}
+          options={editItItems.map((it, i) => ({
+            value: i,
+            label: (
+              <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.5 }}>
+                <b>IT {i + 1}</b>: {it.line}
+              </div>
+            ),
+          }))}
+        />
       </Modal>
     </Space>
   )
