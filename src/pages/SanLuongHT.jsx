@@ -61,7 +61,7 @@ const EXPORT_COLUMNS = [
   { key: 'sztp', title: 'SZTP', file: 'SZTP' },
   { key: 'nComplete', title: 'N - COMPLETE', file: 'N - COMPLETE' },
   { key: 'nSc', title: 'N - SC', file: 'N - SC' },
-  { key: 'remark', title: 'REMARK', file: 'REMARK' },
+  { key: 'remark', title: 'LOẠI', file: 'LOẠI' },
   { key: 'tienApr', title: 'TIEN - APR', file: 'TIEN - APR' },
   { key: 'chiTietSc', title: 'CHI TIẾT SC', file: 'CHI TIẾT SC' },
 ]
@@ -73,7 +73,7 @@ const TAB_PREVIEW_COLUMNS = [
   { key: 'sztp', title: 'SZTP', width: 75 },
   { key: 'nComplete', title: 'N - COMPLETE', width: 115 },
   { key: 'nSc', title: 'N - SC', width: 105 },
-  { key: 'remark', title: 'REMARK', width: 100 },
+  { key: 'remark', title: 'LOẠI', width: 100 },
   { key: 'tienApr', title: 'TIEN - APR', width: 115 },
   { key: 'chiTietSc', title: 'CHI TIẾT SC', width: 260 },
 ]
@@ -189,7 +189,10 @@ const isContHeader = (v) => {
   const h = normalizeHeader(v)
   if (!h) return false
   return h === 'CONT' || h === 'CONTNO' || h === 'CONTAINER' || h === 'CONTAINERNO' ||
-    h === 'SOCONT' || h === 'SOCONTAINER' || (h.startsWith('CONT') && h.length <= 15)
+    h === 'SOCONT' || h === 'SOCONTAINER' || h === 'CNTR' || h === 'CNTRNO' ||
+    h === 'UNITNO' || h === 'CONTAINERID' ||
+    (h.startsWith('CONTAINER') && h.length <= 20) ||
+    (h.startsWith('CONT') && h.length <= 15)
 }
 
 const WHL_HEADER_NAMES = [
@@ -198,11 +201,57 @@ const WHL_HEADER_NAMES = [
   'N-SC', 'NSC', 'NGAYSC',
 ]
 
-const parseRows = (aoa) => {
-  const headerIdx = aoa.findIndex(r => r && r.some(c => isContHeader(c)))
-  if (headerIdx < 0) throw new Error('Không tìm thấy cột CONT trong file')
+const isContainerNoValue = (v) => /^[A-Z]{4}\d{6,7}$/.test(String(v ?? '').trim().toUpperCase())
 
-  const header = aoa[headerIdx].map(normalizeHeader)
+const detectContColByValues = (aoa, startIdx) => {
+  const counts = new Map()
+  const maxRows = Math.min(aoa.length, startIdx + 120)
+  for (let r = startIdx; r < maxRows; r++) {
+    const row = aoa[r]
+    if (!Array.isArray(row)) continue
+    for (let c = 0; c < row.length; c++) {
+      if (isContainerNoValue(row[c])) counts.set(c, (counts.get(c) || 0) + 1)
+    }
+  }
+  let bestCol = -1
+  let bestCount = 0
+  counts.forEach((count, col) => {
+    if (count > bestCount) { bestCount = count; bestCol = col }
+  })
+  return bestCount >= 2 ? bestCol : -1
+}
+
+const parseRows = (aoa) => {
+  let headerIdx = aoa.findIndex(r => r && r.some(c => isContHeader(c)))
+  let contCol = -1
+  let header = []
+
+  if (headerIdx >= 0) {
+    header = aoa[headerIdx].map(normalizeHeader)
+    contCol = header.findIndex(h => isContHeader(h))
+  } else {
+    contCol = detectContColByValues(aoa, 0)
+    if (contCol < 0) {
+      const sample = aoa
+        .flatMap(r => (Array.isArray(r) ? r : []))
+        .map(v => String(v ?? '').trim())
+        .filter(Boolean)
+        .slice(0, 8)
+        .join(' | ')
+      throw new Error(`Không tìm thấy cột CONT trong file${sample ? `. Dữ liệu đọc được: ${sample}` : ''}`)
+    }
+    const firstDataIdx = aoa.findIndex(r => Array.isArray(r) && isContainerNoValue(r[contCol]))
+    headerIdx = firstDataIdx > 0 ? firstDataIdx - 1 : 0
+    header = Array.isArray(aoa[headerIdx]) ? aoa[headerIdx].map(normalizeHeader) : []
+  }
+
+  const startIdx = (() => {
+    if (contCol < 0) return headerIdx + 1
+    if (headerIdx >= 0 && aoa[headerIdx]?.some(c => isContHeader(c))) return headerIdx + 1
+    const firstDataIdx = aoa.findIndex(r => Array.isArray(r) && isContainerNoValue(r[contCol]))
+    return firstDataIdx >= 0 ? firstDataIdx : headerIdx + 1
+  })()
+
   const pickCol = (names, prefix = false) => {
     for (const name of names) {
       const index = header.indexOf(name)
@@ -216,24 +265,23 @@ const parseRows = (aoa) => {
     return -1
   }
 
-  const contCol = header.findIndex(h => isContHeader(h))
   const nAprCol = pickCol(['N-APR', 'NAPR', 'NGAYAPR'])
   const idx = {
     containerNo: contCol,
-    nBg: pickCol(['N-BG', 'NBG', 'NGAYBG', 'NGBG', 'NGB'], true),
+    nBg: pickCol(['N-BG', 'NBG', 'NGAYBG', 'NGBG', 'NGB', 'NGAYVAO', 'DATEIN'], true),
     nApr: nAprCol >= 0 ? nAprCol : (header[3] === '' ? 3 : -1),
-    sztp: pickCol(['SZTP', 'SIZE', 'SZ'], true),
-    nComplete: pickCol(['N-COMPLETE', 'NCOMPLETE', 'COMPLETE', 'NGAYCOMPLETE', 'NGAYHOANTAT'], true),
-    nSc: pickCol(['N-SC', 'NSC', 'NGAYSC'], true),
-    remark: pickCol(['REMARK', 'GHICHU', 'NOTE'], true),
-    chiTietSc: pickCol(['CHITIETSC', 'CHITIET', 'SCDETAIL'], true),
+    sztp: pickCol(['SZTP', 'SIZE', 'SZ', 'LOAI', 'ISO'], true),
+    nComplete: pickCol(['N-COMPLETE', 'NCOMPLETE', 'COMPLETE', 'NGAYCOMPLETE', 'NGAYHOANTAT', 'HOANTAT'], true),
+    nSc: pickCol(['N-SC', 'NSC', 'NGAYSC', 'NGAYSUACHUA'], true),
+    remark: pickCol(['REMARK', 'GHICHU', 'NOTE', 'TINHTRANG'], true),
+    chiTietSc: pickCol(['CHITIETSC', 'CHITIET', 'SCDETAIL', 'NOIDUNGSC'], true),
   }
   if (idx.containerNo < 0) throw new Error('Không tìm thấy cột CONT trong file')
 
   const get = (row, i) => (i >= 0 ? row[i] : '')
   const totalLabels = /^(TONG|TOTAL|CONG)$/
 
-  return aoa.slice(headerIdx + 1)
+  return aoa.slice(startIdx)
     .filter(r => {
       if (!r) return false
       const value = String(get(r, idx.containerNo) ?? '').trim()
@@ -278,7 +326,7 @@ const tableColumns = (onEdit, onDelete, opts = {}) => [
   { title: 'N - APR', dataIndex: 'nApr', key: 'nApr', width: 130, align: 'center', render: (v, record) => (opts.showAgeChip ? renderNAprCell(record) : v) },
   { title: 'N - COMPLETE', dataIndex: 'nComplete', key: 'nComplete', width: 130, align: 'center' },
   { title: 'N - SC', dataIndex: 'nSc', key: 'nSc', width: 115, align: 'center' },
-  { title: 'REMARK', dataIndex: 'remark', key: 'remark', width: 110, ellipsis: true, render: v => (v ? normalizeRemark(v) : '-') },
+  { title: 'LOẠI', dataIndex: 'remark', key: 'remark', width: 110, ellipsis: true, render: v => (v ? normalizeRemark(v) : '-') },
   { title: 'TIEN - APR', dataIndex: 'tienApr', key: 'tienApr', width: 120, align: 'right', render: v => v || '-' },
   { title: 'CHI TIẾT SC', dataIndex: 'chiTietSc', key: 'chiTietSc', width: 560, render: renderChiTietSc },
   {
@@ -338,6 +386,7 @@ function SanLuongHT() {
   const [previewRows, setPreviewRows] = useState([])
   const [previewSelectedKeys, setPreviewSelectedKeys] = useState([])
   const [previewSearch, setPreviewSearch] = useState('')
+  const [previewBulkRemark, setPreviewBulkRemark] = useState('')
   const [previewFileName, setPreviewFileName] = useState('')
   const [previewSaving, setPreviewSaving] = useState(false)
   const [previewItKey, setPreviewItKey] = useState(null)
@@ -376,7 +425,12 @@ function SanLuongHT() {
 
   const fetchTabs = () => api.get('/sanluong-ht/tabs')
     .then(res => {
-      const list = res.data || []
+      const list = Array.isArray(res.data) ? res.data : []
+      if (!list.length) {
+        setTabs([{ _id: '', name: 'SL KHÔ', kind: 'dry', order: 0, isDefault: true }])
+        setActiveTabId(prev => prev || '')
+        return
+      }
       setTabs(list)
       setActiveTabId(prev => (
         prev && list.some(t => String(t._id) === String(prev))
@@ -384,7 +438,17 @@ function SanLuongHT() {
           : (list[0] ? String(list[0]._id) : '')
       ))
     })
-    .catch(e => message.error(e.response?.data?.message || 'Lỗi tải danh sách tab'))
+    .catch(e => {
+      // Tương thích khi server chưa khởi động lại (chưa có API /tabs)
+      setTabs(prev => prev.length ? prev : [{ _id: '', name: 'SL KHÔ', kind: 'dry', order: 0, isDefault: true }])
+      setActiveTabId(prev => prev || '')
+      const status = e?.response?.status
+      if (status === 404) {
+        message.warning('Server chưa có API tab mới. Vui lòng khởi động lại server để dùng đầy đủ tính năng tab.')
+      } else {
+        message.error(e.response?.data?.message || 'Lỗi tải danh sách tab')
+      }
+    })
 
   const fetchItems = () => {
     queueMicrotask(() => setLoading(true))
@@ -406,30 +470,17 @@ function SanLuongHT() {
         if (!ws) return false
         const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: true })
         return aoa.some(r => {
-          if (!r) return false
+          if (!Array.isArray(r)) return false
           const header = r.map(normalizeHeader)
-          return header.includes('CONTAINER') &&
-            (header.includes('COMPONENTSDETAILS') || header.includes('COMCODE') || header.includes('DATEOFEST'))
+          const hasContainer = header.includes('CONTAINER') || header.includes('CONTAINERNO')
+          const estMarkers = ['COMCODE', 'COMPONENTSDETAILS', 'COMPLOCDETAILS', 'REPAIRMODE', 'HOUR', 'MANHOUR']
+            .filter(k => header.includes(k)).length
+          // EST cần CONTAINER + ít nhất 2 dấu hiệu EST (tránh nhận nhầm file TONG WHL)
+          return hasContainer && estMarkers >= 2
         })
       })
-      let rows = []
-      if (isEstFile) {
-        const { converted } = await convertEstFile(file, loadEstSettings())
-        rows = aggregateEstResults(converted)
-          .map(r => ({
-            containerNo: String(r.container || '').trim().toUpperCase(),
-            nBg: formatDateValue(r.dateInYard),
-            nApr: '',
-            sztp: String(r.size ?? '').trim(),
-            nComplete: '',
-            nSc: '',
-            remark: DEFAULT_REMARK,
-            chiTietSc: estRowLineText(r),
-            subs: r.subs || [],
-            itChecks: {},
-          }))
-          .filter(r => r.containerNo)
-      } else {
+
+      const parseWhlRows = () => {
         const candidates = []
         const sheetErrors = []
         for (const name of wb.SheetNames) {
@@ -475,7 +526,37 @@ function SanLuongHT() {
             rowMap.set(key, merged)
           }
         }
-        rows = [...rowMap.values()]
+        return [...rowMap.values()]
+      }
+
+      let rows = []
+      if (isEstFile) {
+        try {
+          const { converted } = await convertEstFile(file, loadEstSettings())
+          rows = aggregateEstResults(converted)
+            .map(r => ({
+              containerNo: String(r.container || '').trim().toUpperCase(),
+              nBg: formatDateValue(r.dateInYard),
+              nApr: '',
+              sztp: String(r.size ?? '').trim(),
+              nComplete: '',
+              nSc: '',
+              remark: DEFAULT_REMARK,
+              chiTietSc: estRowLineText(r),
+              subs: r.subs || [],
+              itChecks: {},
+            }))
+            .filter(r => r.containerNo)
+        } catch (estErr) {
+          // Nếu nhận nhầm file EST, thử đọc theo format TONG WHL
+          try {
+            rows = parseWhlRows()
+          } catch {
+            throw estErr
+          }
+        }
+      } else {
+        rows = parseWhlRows()
       }
       if (!rows.length) throw new Error('File không có dòng dữ liệu nào')
       const estMap = new Map(estRows.map(r => [r.container, r]))
@@ -721,7 +802,7 @@ function SanLuongHT() {
       ),
     },
     {
-      title: 'REMARK', dataIndex: 'remark', key: 'remark', width: 130,
+      title: 'LOẠI', dataIndex: 'remark', key: 'remark', width: 130,
       render: (v, row) => (
         <Select
           size="small"
@@ -829,7 +910,7 @@ function SanLuongHT() {
       ),
     },
     {
-      title: 'REMARK', dataIndex: 'remark', key: 'remark', width: 130,
+      title: 'LOẠI', dataIndex: 'remark', key: 'remark', width: 130,
       render: (v, r) => (
         <Select
           size="small"
@@ -1378,7 +1459,7 @@ function SanLuongHT() {
               <Select
                 mode="multiple"
                 allowClear
-                placeholder="Lọc REMARK"
+                placeholder="Lọc LOẠI"
                 value={remarkFilter}
                 onChange={setRemarkFilter}
                 options={remarkOptions}
@@ -1802,13 +1883,32 @@ function SanLuongHT() {
       >
         <div className="flex flex-wrap gap-2 items-center mb-3">
           <Input
-            placeholder="Tìm CONT / REMARK / CHI TIẾT SC..."
+            placeholder="Tìm CONT / LOẠI / CHI TIẾT SC..."
             prefix={<SearchOutlined />}
             value={previewSearch}
             onChange={e => setPreviewSearch(e.target.value)}
             allowClear
-            style={{ width: 300 }}
+            style={{ width: 280 }}
           />
+          <Select
+            allowClear
+            placeholder="Đổi LOẠI hàng loạt"
+            options={REMARK_SELECT_OPTIONS}
+            value={previewBulkRemark || undefined}
+            onChange={v => setPreviewBulkRemark(v || '')}
+            style={{ width: 180 }}
+          />
+          <Button
+            onClick={() => {
+              if (!previewBulkRemark) return message.warning('Chọn LOẠI để áp dụng hàng loạt')
+              if (!previewSelectedKeys.length) return message.warning('Chọn ít nhất 1 dòng để đổi LOẠI')
+              const selected = new Set(previewSelectedKeys)
+              setPreviewRows(prev => prev.map(r => selected.has(r._key) ? { ...r, remark: previewBulkRemark } : r))
+              message.success(`Đã đổi LOẠI "${previewBulkRemark}" cho ${previewSelectedKeys.length} dòng`)
+            }}
+          >
+            Áp dụng LOẠI cho dòng đã chọn
+          </Button>
           <Tag color="cyan">Tổng: {previewStats.total}</Tag>
           <Tag color="green">Mới: {previewStats.fresh}</Tag>
           <Tag color="orange">Đã có: {previewStats.existing}</Tag>
@@ -2002,8 +2102,8 @@ function SanLuongHT() {
               </Form.Item>
             </Col>
           </Row>
-          <Form.Item name="remark" label="REMARK" initialValue={DEFAULT_REMARK}>
-            <Select options={REMARK_SELECT_OPTIONS} placeholder="Chọn REMARK" />
+          <Form.Item name="remark" label="LOẠI" initialValue={DEFAULT_REMARK}>
+            <Select options={REMARK_SELECT_OPTIONS} placeholder="Chọn LOẠI" />
           </Form.Item>
           <Form.Item name="tienApr" label="TIEN - APR">
             <Input placeholder="VD: 1.250.000" />
