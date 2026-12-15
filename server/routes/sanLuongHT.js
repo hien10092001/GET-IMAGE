@@ -27,7 +27,9 @@ const normalizeItem = (item) => ({
   nSc: String(item.nSc || '').trim(),
   remark: String(item.remark || '').trim(),
   tienApr: String(item.tienApr || '').trim(),
+  tienHt: String(item.tienHt || '').trim(),
   chiTietSc: String(item.chiTietSc || '').trim(),
+  chiTietBg: String(item.chiTietBg || '').trim(),
 })
 
 router.get('/tabs', authMiddleware, async (req, res) => {
@@ -140,7 +142,9 @@ router.post('/import', authMiddleware, async (req, res) => {
         nComplete: item.nComplete,
         nSc: item.nSc,
         remark: item.remark,
+        tienHt: item.tienHt,
         chiTietSc: item.chiTietSc,
+        chiTietBg: item.chiTietBg,
       }
       if (existingSet.has(`${item.tabId}:${item.containerNo}`)) {
         return { updateOne: { filter: { tabId: item.tabId, containerNo: item.containerNo }, update: { $set: fields } } }

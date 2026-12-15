@@ -53,7 +53,17 @@ const sanLuongHTSchema = new mongoose.Schema({
     default: '',
     trim: true,
   },
+  tienHt: {
+    type: String,
+    default: '',
+    trim: true,
+  },
   chiTietSc: {
+    type: String,
+    default: '',
+    trim: true,
+  },
+  chiTietBg: {
     type: String,
     default: '',
     trim: true,

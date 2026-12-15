@@ -63,7 +63,9 @@ const EXPORT_COLUMNS = [
   { key: 'nSc', title: 'N - SC', file: 'N - SC' },
   { key: 'remark', title: 'LOẠI', file: 'LOẠI' },
   { key: 'tienApr', title: 'TIEN - APR', file: 'TIEN - APR' },
+  { key: 'tienHt', title: 'TIEN - HT', file: 'TIEN - HT' },
   { key: 'chiTietSc', title: 'CHI TIẾT SC', file: 'CHI TIẾT SC' },
+  { key: 'chiTietBg', title: 'CHI TIẾT BG', file: 'CHI TIẾT BG' },
 ]
 
 const TAB_PREVIEW_COLUMNS = [
@@ -75,7 +77,9 @@ const TAB_PREVIEW_COLUMNS = [
   { key: 'nSc', title: 'N - SC', width: 105 },
   { key: 'remark', title: 'LOẠI', width: 100 },
   { key: 'tienApr', title: 'TIEN - APR', width: 115 },
+  { key: 'tienHt', title: 'TIEN - HT', width: 115 },
   { key: 'chiTietSc', title: 'CHI TIẾT SC', width: 260 },
+  { key: 'chiTietBg', title: 'CHI TIẾT BG', width: 260 },
 ]
 
 const TAB_PREVIEW_SAMPLES = {
@@ -274,7 +278,10 @@ const parseRows = (aoa) => {
     nComplete: pickCol(['N-COMPLETE', 'NCOMPLETE', 'COMPLETE', 'NGAYCOMPLETE', 'NGAYHOANTAT', 'HOANTAT'], true),
     nSc: pickCol(['N-SC', 'NSC', 'NGAYSC', 'NGAYSUACHUA'], true),
     remark: pickCol(['REMARK', 'GHICHU', 'NOTE', 'TINHTRANG'], true),
+    tienApr: pickCol(['TIEN-APR', 'TIENAPR', 'TIENAPPR'], true),
+    tienHt: pickCol(['TIEN-HT', 'TIENHT'], true),
     chiTietSc: pickCol(['CHITIETSC', 'CHITIET', 'SCDETAIL', 'NOIDUNGSC'], true),
+    chiTietBg: pickCol(['CHITIETBG', 'CHITIETBAOGIA', 'NOIDUNGBG'], true),
   }
   if (idx.containerNo < 0) throw new Error('Không tìm thấy cột CONT trong file')
 
@@ -297,7 +304,10 @@ const parseRows = (aoa) => {
       nComplete: formatDateValue(get(r, idx.nComplete)),
       nSc: formatDateValue(get(r, idx.nSc)),
       remark: String(get(r, idx.remark) ?? '').trim(),
+      tienApr: String(get(r, idx.tienApr) ?? '').trim(),
+      tienHt: String(get(r, idx.tienHt) ?? '').trim(),
       chiTietSc: String(get(r, idx.chiTietSc) ?? '').trim(),
+      chiTietBg: String(get(r, idx.chiTietBg) ?? '').trim(),
     }))
 }
 
@@ -328,7 +338,9 @@ const tableColumns = (onEdit, onDelete, opts = {}) => [
   { title: 'N - SC', dataIndex: 'nSc', key: 'nSc', width: 115, align: 'center' },
   { title: 'LOẠI', dataIndex: 'remark', key: 'remark', width: 110, ellipsis: true, render: v => (v ? normalizeRemark(v) : '-') },
   { title: 'TIEN - APR', dataIndex: 'tienApr', key: 'tienApr', width: 120, align: 'right', render: v => v || '-' },
+  { title: 'TIEN - HT', dataIndex: 'tienHt', key: 'tienHt', width: 120, align: 'right', render: v => v || '-' },
   { title: 'CHI TIẾT SC', dataIndex: 'chiTietSc', key: 'chiTietSc', width: 560, render: renderChiTietSc },
+  { title: 'CHI TIẾT BG', dataIndex: 'chiTietBg', key: 'chiTietBg', width: 320, ellipsis: true, render: v => v || '-' },
   {
     title: 'Hành động', key: 'action', width: 90, fixed: 'right',
     render: (_, record) => (
@@ -578,7 +590,10 @@ function SanLuongHT() {
           nComplete: r.nComplete || existing.nComplete || '',
           nSc: r.nSc || existing.nSc || '',
           remark: normalizeRemark(r.remark || existing.remark),
+          tienApr: r.tienApr || existing.tienApr || '',
+          tienHt: r.tienHt || existing.tienHt || '',
           chiTietSc: line || r.chiTietSc || existing.chiTietSc || '',
+          chiTietBg: r.chiTietBg || existing.chiTietBg || '',
           subs,
           itChecks,
         }
@@ -739,7 +754,10 @@ function SanLuongHT() {
           nComplete: row.nComplete,
           nSc: row.nSc,
           remark: normalizeRemark(row.remark),
+          tienApr: row.tienApr || '',
+          tienHt: row.tienHt || '',
           chiTietSc: row.chiTietSc,
+          chiTietBg: row.chiTietBg || '',
         })),
       })
       setItems(res.data.items || [])
@@ -814,6 +832,18 @@ function SanLuongHT() {
       ),
     },
     {
+      title: 'TIEN - APR', dataIndex: 'tienApr', key: 'tienApr', width: 130,
+      render: (v, row) => (
+        <Input size="small" value={v} onChange={e => updatePreviewRow(row._key, { tienApr: e.target.value })} />
+      ),
+    },
+    {
+      title: 'TIEN - HT', dataIndex: 'tienHt', key: 'tienHt', width: 130,
+      render: (v, row) => (
+        <Input size="small" value={v} onChange={e => updatePreviewRow(row._key, { tienHt: e.target.value })} />
+      ),
+    },
+    {
       title: 'CHI TIẾT SC', dataIndex: 'chiTietSc', key: 'chiTietSc', width: 360,
       render: (v, row) => (
         <Space direction="vertical" size={2} style={{ width: '100%' }}>
@@ -830,6 +860,12 @@ function SanLuongHT() {
             </Button>
           ) : null}
         </Space>
+      ),
+    },
+    {
+      title: 'CHI TIẾT BG', dataIndex: 'chiTietBg', key: 'chiTietBg', width: 260,
+      render: (v, row) => (
+        <Input size="small" value={v} onChange={e => updatePreviewRow(row._key, { chiTietBg: e.target.value })} />
       ),
     },
     {
@@ -1008,7 +1044,9 @@ function SanLuongHT() {
             sztp: base.sztp || existing.sztp || '',
             remark: normalizeRemark(base.remark || existing.remark),
             chiTietSc: base.chiTietSc || existing.chiTietSc || '',
+            chiTietBg: existing.chiTietBg || '',
             tienApr: existing.tienApr || '',
+            tienHt: existing.tienHt || '',
             nApr: existing.nApr || '',
             nComplete: existing.nComplete || '',
             nSc: existing.nSc || '',
@@ -1189,7 +1227,9 @@ function SanLuongHT() {
         nSc: dateValueToText(values.nSc),
         remark: normalizeRemark(values.remark),
         tienApr: String(values.tienApr || '').trim(),
+        tienHt: String(values.tienHt || '').trim(),
         chiTietSc: String(values.chiTietSc || '').trim(),
+        chiTietBg: String(values.chiTietBg || '').trim(),
       }
       setSaving(true)
       if (editing) {
@@ -1324,6 +1364,24 @@ function SanLuongHT() {
       message.success(`Đã copy ${selectedItems.length} dòng`)
     } catch {
       message.error('Lỗi copy')
+    }
+  }
+
+  const copyBaoGiaSelected = async () => {
+    if (!selectedItems.length) return
+    const header = ['STT', 'CONTAINER', 'SIZE CONT', 'TOTAL', 'EOR DATE']
+    const rows = selectedItems.map((r, i) => [
+      i + 1,
+      r.containerNo || '',
+      r.sztp || '',
+      r.tienApr || '',
+      r.nBg || '',
+    ])
+    try {
+      await copyTable(rows, header)
+      message.success(`Đã copy mẫu báo giá ${selectedItems.length} dòng`)
+    } catch {
+      message.error('Lỗi copy mẫu báo giá')
     }
   }
 
@@ -1509,6 +1567,9 @@ function SanLuongHT() {
                   </Button>
                   <Button size="small" icon={<CopyOutlined />} onClick={copySelected}>
                     Copy {selectedRowKeys.length} dòng
+                  </Button>
+                  <Button size="small" icon={<CopyOutlined />} onClick={copyBaoGiaSelected}>
+                    Copy mẫu báo giá
                   </Button>
                   <Popconfirm
                     title={`Xóa ${selectedRowKeys.length} dòng đã chọn?`}
@@ -2105,11 +2166,23 @@ function SanLuongHT() {
           <Form.Item name="remark" label="LOẠI" initialValue={DEFAULT_REMARK}>
             <Select options={REMARK_SELECT_OPTIONS} placeholder="Chọn LOẠI" />
           </Form.Item>
-          <Form.Item name="tienApr" label="TIEN - APR">
-            <Input placeholder="VD: 1.250.000" />
-          </Form.Item>
+          <Row gutter={12}>
+            <Col span={12}>
+              <Form.Item name="tienApr" label="TIEN - APR">
+                <Input placeholder="VD: 1.250.000" />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item name="tienHt" label="TIEN - HT">
+                <Input placeholder="VD: 1.000.000" />
+              </Form.Item>
+            </Col>
+          </Row>
           <Form.Item name="chiTietSc" label="CHI TIẾT SC">
             <Input.TextArea autoSize={{ minRows: 2, maxRows: 5 }} placeholder="Chi tiết SC (lấy từ kết quả chuyển EST)" />
+          </Form.Item>
+          <Form.Item name="chiTietBg" label="CHI TIẾT BG">
+            <Input.TextArea autoSize={{ minRows: 2, maxRows: 5 }} placeholder="Nhập chi tiết báo giá..." />
           </Form.Item>
         </Form>
       </Modal>
