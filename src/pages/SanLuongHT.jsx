@@ -1,9 +1,10 @@
 ﻿import { useEffect, useMemo, useState } from 'react'
-import { Table, Button, Input, Space, Tag, Modal, Form, Row, Col, Card, Upload, Popconfirm, message, Tooltip, Alert, DatePicker, Select, Tabs, Switch, Checkbox } from 'antd'
+import { Table, Button, Input, Space, Tag, Modal, Form, Row, Col, Card, Upload, Popconfirm, message, Tooltip, Alert, DatePicker, Select, Tabs, Switch, Checkbox, Segmented } from 'antd'
 import {
   PlusOutlined, DeleteOutlined, EditOutlined, ExportOutlined,
   UploadOutlined, SearchOutlined, FileExcelOutlined, SaveOutlined, CopyOutlined,
   TranslationOutlined, CalendarOutlined, DollarOutlined, CheckSquareOutlined,
+  EyeOutlined,
 } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import api from '../services/api'
@@ -65,14 +66,46 @@ const EXPORT_COLUMNS = [
   { key: 'chiTietSc', title: 'CHI TIẾT SC', file: 'CHI TIẾT SC' },
 ]
 
-const pad = (n) => String(n).padStart(2, '0')
-
-const KIND_OPTIONS = [
-  { key: 'dry', label: 'SL KHÔ' },
-  { key: 'reefer', label: 'SL LẠNH' },
+const TAB_PREVIEW_COLUMNS = [
+  { key: 'containerNo', title: 'CONT', width: 150 },
+  { key: 'nBg', title: 'N - BG', width: 100 },
+  { key: 'nApr', title: 'N - APR', width: 100 },
+  { key: 'sztp', title: 'SZTP', width: 75 },
+  { key: 'nComplete', title: 'N - COMPLETE', width: 115 },
+  { key: 'nSc', title: 'N - SC', width: 105 },
+  { key: 'remark', title: 'REMARK', width: 100 },
+  { key: 'tienApr', title: 'TIEN - APR', width: 115 },
+  { key: 'chiTietSc', title: 'CHI TIẾT SC', width: 260 },
 ]
 
-const kindOf = (item) => (item?.kind === 'reefer' ? 'reefer' : 'dry')
+const TAB_PREVIEW_SAMPLES = {
+  dry: [
+    {
+      _key: 'dry-1', containerNo: 'WHSU2013282', nBg: '01/12/2026', nApr: '05/12/2026',
+      sztp: '2200', nComplete: '10/12/2026', nSc: '12/12/2026', remark: 'VS PAD',
+      tienApr: '1.250.000', chiTietSc: 'SC tàu / nâng hạ / vệ sinh',
+    },
+    {
+      _key: 'dry-2', containerNo: 'TEMU7854120', nBg: '03/12/2026', nApr: '07/12/2026',
+      sztp: '2400', nComplete: '11/12/2026', nSc: '13/12/2026', remark: 'CHUYỂN BÃI',
+      tienApr: '980.000', chiTietSc: 'SC chuyển bãi / hạ container',
+    },
+  ],
+  reefer: [
+    {
+      _key: 'reefer-1', containerNo: 'MAGU5521487', nBg: '02/12/2026', nApr: '06/12/2026',
+      sztp: '2200', nComplete: '09/12/2026', nSc: '14/12/2026', remark: 'PTI',
+      tienApr: '1.850.000', chiTietSc: 'PTI / vệ sinh lạnh / cắm điện',
+    },
+    {
+      _key: 'reefer-2', containerNo: 'SUDU9012475', nBg: '04/12/2026', nApr: '08/12/2026',
+      sztp: '2400', nComplete: '10/12/2026', nSc: '15/12/2026', remark: 'VS PAD',
+      tienApr: '2.100.000', chiTietSc: 'VS PAD / kiểm tra nhiệt độ / PTI',
+    },
+  ],
+}
+
+const pad = (n) => String(n).padStart(2, '0')
 
 const formatDateValue = (v) => {
   if (v === null || v === undefined || v === '') return ''
@@ -267,7 +300,13 @@ const tableColumns = (onEdit, onDelete, opts = {}) => [
 
 function SanLuongHT() {
   const [items, setItems] = useState([])
-  const [activeKind, setActiveKind] = useState('dry')
+  const [tabs, setTabs] = useState([])
+  const [activeTabId, setActiveTabId] = useState(() => localStorage.getItem('sanluonght.activeTab') || '')
+  const [tabModalOpen, setTabModalOpen] = useState(false)
+  const [tabSaving, setTabSaving] = useState(false)
+  const [tabStep, setTabStep] = useState(0)
+  const [tabPreviewKind, setTabPreviewKind] = useState('dry')
+  const [editingTab, setEditingTab] = useState(null)
   const [search, setSearch] = useState('')
   const [completeRange, setCompleteRange] = useState(null)
   const [remarkFilter, setRemarkFilter] = useState([])
@@ -305,23 +344,47 @@ function SanLuongHT() {
   const [previewItChecks, setPreviewItChecks] = useState({})
   const [form] = Form.useForm()
   const [bulkForm] = Form.useForm()
+  const [tabForm] = Form.useForm()
 
-  const kindItems = useMemo(
-    () => items.filter(i => kindOf(i) === activeKind),
-    [items, activeKind]
+  const activeTab = useMemo(
+    () => tabs.find(t => String(t._id) === String(activeTabId)) || tabs[0] || null,
+    [tabs, activeTabId]
   )
 
-  const kindCounts = useMemo(() => {
-    const counts = { dry: 0, reefer: 0 }
-    items.forEach(i => { counts[kindOf(i)]++ })
+  const activeKind = activeTab?.kind === 'reefer' ? 'reefer' : 'dry'
+
+  const tabItems = useMemo(
+    () => items.filter(i => String(i.tabId || '') === String(activeTab?._id || '')),
+    [items, activeTab]
+  )
+
+  const tabCounts = useMemo(() => {
+    const counts = {}
+    items.forEach(i => {
+      const key = String(i.tabId || '')
+      counts[key] = (counts[key] || 0) + 1
+    })
     return counts
   }, [items])
 
-  const changeKind = (key) => {
-    setActiveKind(key)
+  const selectTab = (key) => {
+    setActiveTabId(key)
+    try { localStorage.setItem('sanluonght.activeTab', key) } catch { /* ignore */ }
     setSelectedRowKeys([])
     setActiveView('all')
   }
+
+  const fetchTabs = () => api.get('/sanluong-ht/tabs')
+    .then(res => {
+      const list = res.data || []
+      setTabs(list)
+      setActiveTabId(prev => (
+        prev && list.some(t => String(t._id) === String(prev))
+          ? prev
+          : (list[0] ? String(list[0]._id) : '')
+      ))
+    })
+    .catch(e => message.error(e.response?.data?.message || 'Lỗi tải danh sách tab'))
 
   const fetchItems = () => {
     queueMicrotask(() => setLoading(true))
@@ -331,7 +394,7 @@ function SanLuongHT() {
       .finally(() => setLoading(false))
   }
 
-  useEffect(() => { fetchItems() }, [])
+  useEffect(() => { fetchTabs(); fetchItems() }, [])
 
   const handleUpload = async (file) => {
     setUploading(true)
@@ -416,7 +479,7 @@ function SanLuongHT() {
       }
       if (!rows.length) throw new Error('File không có dòng dữ liệu nào')
       const estMap = new Map(estRows.map(r => [r.container, r]))
-      const existingMap = new Map(kindItems.map(i => [String(i.containerNo || '').toUpperCase(), i]))
+      const existingMap = new Map(tabItems.map(i => [String(i.containerNo || '').toUpperCase(), i]))
       const stamp = Date.now()
       const previewData = rows.map((r, index) => {
         const estRow = estMap.get(r.containerNo)
@@ -456,7 +519,7 @@ function SanLuongHT() {
   const filtered = useMemo(() => {
     const q = search.trim().toUpperCase()
     const [from, to] = completeRange || []
-    return kindItems.filter(i => {
+    return tabItems.filter(i => {
       if (from && to) {
         const d = toDayjsValue(i.nComplete)
         if (!d || d.isBefore(from, 'day') || d.isAfter(to, 'day')) return false
@@ -467,20 +530,20 @@ function SanLuongHT() {
         String(i.remark || '').toUpperCase().includes(q) ||
         String(i.chiTietSc || '').toUpperCase().includes(q)
     })
-  }, [kindItems, search, completeRange, remarkFilter])
+  }, [tabItems, search, completeRange, remarkFilter])
 
   const remarkOptions = useMemo(() => {
     const set = new Set(REMARK_OPTIONS)
-    kindItems.forEach(i => {
+    tabItems.forEach(i => {
       const r = normalizeRemark(i.remark)
       if (r) set.add(r)
     })
     return [...set].sort().map(v => ({ value: v, label: v }))
-  }, [kindItems])
+  }, [tabItems])
 
   const incompleteItems = useMemo(
-    () => kindItems.filter(i => !String(i.nComplete || '').trim() && !String(i.nSc || '').trim()),
-    [kindItems]
+    () => tabItems.filter(i => !String(i.nComplete || '').trim() && !String(i.nSc || '').trim()),
+    [tabItems]
   )
 
   const filteredIncomplete = useMemo(
@@ -496,13 +559,13 @@ function SanLuongHT() {
   )
 
   const selectedItems = useMemo(
-    () => kindItems.filter(i => selectedRowKeys.includes(i._id)),
-    [kindItems, selectedRowKeys]
+    () => tabItems.filter(i => selectedRowKeys.includes(i._id)),
+    [tabItems, selectedRowKeys]
   )
 
   const existingConts = useMemo(
-    () => new Set(kindItems.map(i => String(i.containerNo || '').toUpperCase())),
-    [kindItems]
+    () => new Set(tabItems.map(i => String(i.containerNo || '').toUpperCase())),
+    [tabItems]
   )
 
   const contIsExisting = (value) => existingConts.has(String(value || '').trim().toUpperCase())
@@ -586,6 +649,7 @@ function SanLuongHT() {
     try {
       const res = await api.post('/sanluong-ht/import', {
         items: rowsToSave.map(row => ({
+          tabId: String(activeTab?._id || ''),
           kind: activeKind,
           containerNo: row.containerNo,
           nBg: row.nBg,
@@ -599,7 +663,7 @@ function SanLuongHT() {
       })
       setItems(res.data.items || [])
       setSelectedRowKeys([])
-      setFileNames(prev => ({ ...prev, [activeKind]: previewFileName }))
+      setFileNames(prev => ({ ...prev, [String(activeTab?._id || '')]: previewFileName }))
       message.success(`Đã lưu ${res.data.imported} container từ ${previewFileName}`)
       closePreview()
     } catch (e) {
@@ -839,7 +903,7 @@ function SanLuongHT() {
 
   const handleAddFromEst = async () => {
     if (!estSelected.length) return
-    const byCont = new Map(kindItems.map(i => [String(i.containerNo || '').toUpperCase(), i]))
+    const byCont = new Map(tabItems.map(i => [String(i.containerNo || '').toUpperCase(), i]))
     const updates = []
     const inserts = []
     estRows
@@ -848,6 +912,7 @@ function SanLuongHT() {
         const existing = byCont.get(r.container)
         const nBg = formatDateValue(r.dateInYard)
         const base = {
+          tabId: String(activeTab?._id || ''),
           kind: activeKind,
           containerNo: r.container,
           nBg,
@@ -904,6 +969,112 @@ function SanLuongHT() {
     }
   }
 
+  const openCreateTab = () => {
+    setEditingTab(null)
+    setTabStep(0)
+    tabForm.resetFields()
+    tabForm.setFieldsValue({ name: 'SL KHÔ', kind: 'dry' })
+    setTabModalOpen(true)
+  }
+
+  const openRenameTab = (tab) => {
+    if (!tab || tab.isDefault) return
+    setEditingTab(tab)
+    setTabStep(0)
+    tabForm.setFieldsValue({ name: tab.name, kind: tab.kind })
+    setTabModalOpen(true)
+  }
+
+  const closeTabModal = () => {
+    setTabModalOpen(false)
+    setEditingTab(null)
+    setTabStep(0)
+    setTabPreviewKind('dry')
+  }
+
+  const goTabPreview = async () => {
+    try {
+      await tabForm.validateFields(['name'])
+      setTabPreviewKind(tabForm.getFieldValue('kind') === 'reefer' ? 'reefer' : 'dry')
+      setTabStep(1)
+    } catch {
+      /* antd đã hiển thị lỗi */
+    }
+  }
+
+  const handleTabKindChange = (kind) => {
+    const current = String(tabForm.getFieldValue('name') || '').trim()
+    if (!current || current === 'SL KHÔ' || current === 'SL LẠNH') {
+      tabForm.setFieldsValue({ name: kind === 'reefer' ? 'SL LẠNH' : 'SL KHÔ' })
+    }
+  }
+
+  const handleSaveTab = async () => {
+    try {
+      const values = await tabForm.validateFields()
+      setTabSaving(true)
+      if (editingTab) {
+        const res = await api.put(`/sanluong-ht/tabs/${editingTab._id}`, { name: values.name })
+        setTabs(prev => prev.map(t => (
+          String(t._id) === String(editingTab._id) ? { ...t, ...res.data } : t
+        )))
+        message.success('Đã đổi tên tab')
+      } else {
+        const res = await api.post('/sanluong-ht/tabs', { name: values.name, kind: values.kind })
+        setTabs(prev => [...prev, res.data])
+        selectTab(String(res.data._id))
+        message.success('Đã tạo tab')
+      }
+      setTabModalOpen(false)
+      setEditingTab(null)
+      setTabStep(0)
+    } catch (e) {
+      if (e?.response) message.error(e.response.data?.message || 'Lỗi lưu tab')
+    } finally {
+      setTabSaving(false)
+    }
+  }
+
+  const handleDeleteTab = (tab) => {
+    if (!tab) return
+    if (tab.isDefault) {
+      message.warning('Tab SL KHÔ mặc định được giữ lại, không thể xóa')
+      return
+    }
+    const count = tabCounts[String(tab._id)] || 0
+    Modal.confirm({
+      title: `Xóa tab "${tab.name}"?`,
+      content: `Toàn bộ ${count} dòng dữ liệu trong tab này cũng sẽ bị xóa và không khôi phục được.`,
+      okText: 'Xóa tab',
+      cancelText: 'Hủy',
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        try {
+          const res = await api.delete(`/sanluong-ht/tabs/${tab._id}`)
+          const nextTabs = tabs.filter(t => String(t._id) !== String(tab._id))
+          setTabs(nextTabs)
+          setItems(prev => prev.filter(i => String(i.tabId || '') !== String(tab._id)))
+          if (String(activeTab?._id) === String(tab._id)) {
+            selectTab(nextTabs[0] ? String(nextTabs[0]._id) : '')
+          }
+          message.success(`Đã xóa tab (${res.data.removedItems} dòng)`)
+        } catch (e) {
+          message.error(e.response?.data?.message || 'Lỗi xóa tab')
+        }
+      },
+    })
+  }
+
+  const handleTabEdit = (targetKey, action) => {
+    if (action === 'add') {
+      openCreateTab()
+      return
+    }
+    if (action === 'remove') {
+      handleDeleteTab(tabs.find(t => String(t._id) === String(targetKey)))
+    }
+  }
+
   const openAdd = () => {
     setEditing(null)
     form.resetFields()
@@ -927,7 +1098,8 @@ function SanLuongHT() {
     try {
       const values = await form.validateFields()
       const payload = {
-        kind: editing ? kindOf(editing) : activeKind,
+        tabId: editing ? String(editing.tabId || activeTab?._id || '') : String(activeTab?._id || ''),
+        kind: editing ? (editing.kind === 'reefer' ? 'reefer' : 'dry') : activeKind,
         containerNo: String(values.containerNo || '').trim().toUpperCase(),
         nBg: dateValueToText(values.nBg),
         nApr: dateValueToText(values.nApr),
@@ -982,7 +1154,7 @@ function SanLuongHT() {
   }
 
   const openBulkDates = () => {
-    const rows = kindItems.filter(i => selectedRowKeys.includes(i._id))
+    const rows = tabItems.filter(i => selectedRowKeys.includes(i._id))
     const info = {}
     const switches = {}
     for (const f of BULK_DATE_FIELDS) {
@@ -1127,25 +1299,57 @@ function SanLuongHT() {
     <Space direction="vertical" size="middle" className="w-full">
       <Card
         title={<Space><FileExcelOutlined style={{ color: '#08979c' }} /><span>Sản lượng HT</span></Space>}
-        extra={fileNames[activeKind] ? <Tag color="cyan">{fileNames[activeKind]}</Tag> : null}
+        extra={fileNames[String(activeTab?._id || '')] ? <Tag color="cyan">{fileNames[String(activeTab?._id || '')]}</Tag> : null}
       >
         <Tabs
-          activeKey={activeKind}
-          onChange={changeKind}
+          type="editable-card"
+          activeKey={activeTab ? String(activeTab._id) : undefined}
+          onChange={selectTab}
+          onEdit={handleTabEdit}
           tabBarStyle={{ marginBottom: 0 }}
           style={{ marginBottom: 16 }}
-          items={KIND_OPTIONS.map(opt => ({
-            key: opt.key,
-            label: `${opt.label} (${kindCounts[opt.key]})`,
+          items={tabs.map(tab => ({
+            key: String(tab._id),
+            closable: !tab.isDefault && tabs.length > 1,
+            label: (
+              <Space size={6}>
+                <span>{tab.name}</span>
+                {!tab.isDefault && (
+                  <Tag color={tab.kind === 'reefer' ? 'cyan' : 'blue'} style={{ marginInlineEnd: 0 }}>
+                    {tab.kind === 'reefer' ? 'LẠNH' : 'KHÔ'}
+                  </Tag>
+                )}
+                <span style={{ color: '#8c8c8c', fontSize: 12 }}>
+                  ({tabCounts[String(tab._id)] || 0})
+                </span>
+                {!tab.isDefault && (
+                  <Tooltip title="Đổi tên tab">
+                    <EditOutlined
+                      style={{ fontSize: 12, color: '#8c8c8c' }}
+                      onClick={e => { e.stopPropagation(); openRenameTab(tab) }}
+                    />
+                  </Tooltip>
+                )}
+              </Space>
+            ),
           }))}
         />
+        {!tabs.length && (
+          <Alert
+            className="mb-3"
+            type="info"
+            showIcon
+            message="Chưa có tab sản lượng"
+            description="Bấm nút + trên thanh tab để tạo tab SL KHÔ hoặc SL LẠNH."
+          />
+        )}
         <Row gutter={[12, 12]} align="middle">
           <Col xs={24} md={9}>
             <Upload.Dragger
               accept=".xlsx,.xls,.xlsm,.csv"
               showUploadList={false}
               beforeUpload={handleUpload}
-              disabled={uploading}
+              disabled={uploading || !activeTab}
             >
               <p className="ant-upload-drag-icon" style={{ marginBottom: 4 }}><UploadOutlined /></p>
               <p className="ant-upload-text" style={{ marginBottom: 0 }}>
@@ -1181,12 +1385,13 @@ function SanLuongHT() {
                 maxTagCount="responsive"
                 style={{ minWidth: 200, maxWidth: 320 }}
               />
-              <Button type="primary" icon={<PlusOutlined />} onClick={openAdd}>
+              <Button type="primary" icon={<PlusOutlined />} onClick={openAdd} disabled={!activeTab}>
                 Thêm dòng
               </Button>
               <Button
                 icon={<TranslationOutlined />}
                 onClick={openEstLookup}
+                disabled={!activeTab}
                 style={{ background: '#722ed1', borderColor: '#722ed1', color: '#fff' }}
               >
                 Tra EST
@@ -1194,14 +1399,14 @@ function SanLuongHT() {
               <Button
                 icon={<ExportOutlined />}
                 onClick={exportExcel}
-                disabled={!kindItems.length}
+                disabled={!tabItems.length}
                 style={{ background: '#52c41a', borderColor: '#52c41a', color: '#fff' }}
               >
                 Xuất Excel{selectedRowKeys.length > 0 ? ` (${selectedRowKeys.length})` : ''}
               </Button>
             </Space>
             <div className="mt-2 flex flex-wrap gap-2 items-center">
-              <Tag color="cyan">Tổng: {kindItems.length}</Tag>
+              <Tag color="cyan">Tổng: {tabItems.length}</Tag>
               <Tag color="blue">Hiển thị: {visibleItems.length}</Tag>
               <Tag color="orange">Chưa hoàn tất: {incompleteItems.length}</Tag>
               <Button
@@ -1251,7 +1456,7 @@ function SanLuongHT() {
           items={[
             {
               key: 'all',
-              label: `TỔNG SẢN LƯỢNG (${kindItems.length})`,
+              label: `TỔNG SẢN LƯỢNG (${tabItems.length})`,
               children: renderTable(filtered, 'Chưa có dữ liệu. Tải file Excel TONG WHL để bắt đầu.'),
             },
             {
@@ -1639,6 +1844,115 @@ function SanLuongHT() {
             pageSizeOptions: [20, 50, 100, 500],
           }}
         />
+      </Modal>
+
+      <Modal
+        title={
+          editingTab
+            ? `Đổi tên tab "${editingTab.name}"`
+            : (tabStep === 1 ? 'Xem trước form sản lượng' : 'Tạo tab sản lượng')
+        }
+        open={tabModalOpen}
+        onOk={tabStep === 1 ? handleSaveTab : (editingTab ? handleSaveTab : goTabPreview)}
+        onCancel={tabStep === 1 ? () => setTabStep(0) : closeTabModal}
+        okText={tabStep === 1 ? 'Tạo tab' : (editingTab ? 'Lưu' : 'Xem trước')}
+        cancelText={tabStep === 1 ? 'Quay lại' : 'Hủy'}
+        confirmLoading={tabSaving}
+        okButtonProps={{ icon: (tabStep === 1 || editingTab) ? <SaveOutlined /> : <EyeOutlined /> }}
+        destroyOnHidden
+        width={tabStep === 1 ? 920 : 440}
+      >
+        <Form form={tabForm} layout="vertical" style={tabStep === 1 ? { display: 'none' } : undefined}>
+          {!editingTab && (
+            <Alert
+              className="mb-3"
+              type="info"
+              showIcon
+              message="Tab mới dùng form SL KHÔ hoặc SL LẠNH. Dữ liệu của tab mới hoàn toàn riêng, không ảnh hưởng tab SL KHÔ ban đầu."
+            />
+          )}
+          <Form.Item
+            name="name"
+            label="Tên tab"
+            rules={[{ required: true, whitespace: true, message: 'Nhập tên tab' }]}
+          >
+            <Input placeholder="VD: SL KHÔ - CẢNG" maxLength={60} />
+          </Form.Item>
+          <Form.Item name="kind" label="Loại sản lượng" rules={[{ required: true }]}>
+            <Select
+              disabled={!!editingTab}
+              onChange={handleTabKindChange}
+              options={[
+                { value: 'dry', label: 'SL KHÔ' },
+                { value: 'reefer', label: 'SL LẠNH' },
+              ]}
+            />
+          </Form.Item>
+          {editingTab && (
+            <Alert
+              type="info"
+              showIcon
+              message="Chỉ đổi tên. Loại sản lượng được giữ nguyên để không ảnh hưởng dữ liệu."
+            />
+          )}
+        </Form>
+        {tabStep === 1 && (() => {
+          const previewName = String(tabForm.getFieldValue('name') || '').trim()
+          const tabKind = tabForm.getFieldValue('kind') === 'reefer' ? 'reefer' : 'dry'
+          const previewKind = tabPreviewKind
+          const previewLabel = previewKind === 'reefer' ? 'SL LẠNH' : 'SL KHÔ'
+          const tabKindLabel = tabKind === 'reefer' ? 'SL LẠNH' : 'SL KHÔ'
+          return (
+            <Space direction="vertical" size="middle" className="w-full">
+              <Alert
+                type="success"
+                showIcon
+                message={`Tab "${previewName}" sẽ dùng form ${tabKindLabel}`}
+                description="Xem trước cả 2 loại sản lượng bên dưới để đối chiếu cột dữ liệu. Sau khi tạo, tab sẽ bắt đầu trống và dữ liệu hoàn toàn tách biệt."
+              />
+              <Space wrap>
+                <span style={{ fontWeight: 600 }}>Xem trước loại:</span>
+                <Segmented
+                  value={previewKind}
+                  onChange={setTabPreviewKind}
+                  options={[
+                    { value: 'dry', label: 'SL KHÔ' },
+                    { value: 'reefer', label: 'SL LẠNH' },
+                  ]}
+                />
+                <Tag color={tabKind === 'reefer' ? 'cyan' : 'blue'}>
+                  Loại tab sẽ tạo: {tabKindLabel}
+                </Tag>
+              </Space>
+              <Table
+                size="small"
+                bordered
+                rowKey="_key"
+                pagination={false}
+                dataSource={TAB_PREVIEW_SAMPLES[previewKind]}
+                scroll={{ x: 'max-content' }}
+                columns={TAB_PREVIEW_COLUMNS.map(col => ({
+                  title: col.title,
+                  dataIndex: col.key,
+                  key: col.key,
+                  width: col.width,
+                  ellipsis: true,
+                  render: v => (v ? v : '-'),
+                }))}
+              />
+              <div>
+                <div style={{ marginBottom: 8, fontWeight: 600 }}>Các trường trong form {previewLabel}</div>
+                <Space size={[6, 6]} wrap>
+                  {TAB_PREVIEW_COLUMNS.map(col => (
+                    <Tag key={col.key} color={previewKind === 'reefer' ? 'cyan' : 'blue'}>
+                      {col.title}
+                    </Tag>
+                  ))}
+                </Space>
+              </div>
+            </Space>
+          )
+        })()}
       </Modal>
 
       <Modal

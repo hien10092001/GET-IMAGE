@@ -13,6 +13,8 @@ import lockRoutes from './routes/locks.js'
 import shippingListRoutes from './routes/shippingLists.js'
 import classificationRoutes from './routes/classification.js'
 import sanLuongHTRoutes from './routes/sanLuongHT.js'
+import SanLuongTab from './models/SanLuongTab.js'
+import SanLuongHT from './models/SanLuongHT.js'
 import slScPadRoutes from './routes/slScPad.js'
 import cleanupRoutes from './routes/cleanup.js'
 import emailRoutes from './routes/email.js'
@@ -67,11 +69,64 @@ async function seedAdmin() {
   }
 }
 
+async function ensureDefaultTab() {
+  const hasDefault = await SanLuongTab.findOne({ isDefault: true }).select('_id').lean()
+  if (hasDefault) return
+  const first = await SanLuongTab.findOne().sort({ order: 1, createdAt: 1 })
+  if (first) {
+    first.isDefault = true
+    await first.save()
+    console.log(`Marked tab ${first.name} as default (protected)`)
+    return
+  }
+  await SanLuongTab.create({ name: 'SL KHÔ', kind: 'dry', order: 0, isDefault: true })
+  console.log('Created default Sản lượng HT tab (SL KHÔ)')
+}
+
+async function getOrCreateTab(kind) {
+  const existing = await SanLuongTab.findOne({ kind }).sort({ order: 1, createdAt: 1 })
+  if (existing) return existing
+  const maxOrderDoc = await SanLuongTab.findOne().sort({ order: -1 }).select('order').lean()
+  return SanLuongTab.create({
+    name: kind === 'reefer' ? 'SL LẠNH' : 'SL KHÔ',
+    kind,
+    order: (maxOrderDoc?.order || 0) + 1,
+  })
+}
+
+async function seedSanLuongTabs() {
+  const legacyFilter = {
+    $or: [{ tabId: { $exists: false } }, { tabId: '' }, { tabId: null }],
+  }
+  const legacy = await SanLuongHT.find(legacyFilter).select('kind').lean()
+
+  if (!legacy.length) {
+    await ensureDefaultTab()
+    return
+  }
+
+  const byKind = { dry: [], reefer: [] }
+  legacy.forEach(row => { byKind[row.kind === 'reefer' ? 'reefer' : 'dry'].push(row._id) })
+
+  for (const kind of ['dry', 'reefer']) {
+    if (!byKind[kind].length) continue
+    const tab = await getOrCreateTab(kind)
+    await SanLuongHT.updateMany(
+      { _id: { $in: byKind[kind] } },
+      { $set: { tabId: String(tab._id) } }
+    )
+    console.log(`Assigned ${byKind[kind].length} Sản lượng HT rows to tab ${tab.name}`)
+  }
+
+  await ensureDefaultTab()
+}
+
 mongoose.connect(MONGO_URI)
   .then(async () => {
     console.log('Connected to MongoDB')
     await mongoose.syncIndexes()
     await seedAdmin()
+    await seedSanLuongTabs()
     app.listen(PORT, () => {
       console.log(`Server running on port ${PORT}`)
     })

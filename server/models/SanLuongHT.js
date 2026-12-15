@@ -7,6 +7,11 @@ const sanLuongHTSchema = new mongoose.Schema({
     default: 'dry',
     index: true,
   },
+  tabId: {
+    type: String,
+    default: '',
+    index: true,
+  },
   containerNo: {
     type: String,
     required: true,

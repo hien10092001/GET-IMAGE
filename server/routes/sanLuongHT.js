@@ -1,5 +1,6 @@
 import { Router } from 'express'
 import SanLuongHT from '../models/SanLuongHT.js'
+import SanLuongTab from '../models/SanLuongTab.js'
 import { authMiddleware, roleMiddleware } from '../middleware/auth.js'
 
 const router = Router()
@@ -8,13 +9,15 @@ router.use(authMiddleware, roleMiddleware('Admin'))
 
 const normalizeKind = (v) => (String(v || '').trim().toLowerCase() === 'reefer' ? 'reefer' : 'dry')
 
-const kindFilter = (kind) => (
-  kind === 'dry'
-    ? { $or: [{ kind: 'dry' }, { kind: { $exists: false } }, { kind: '' }, { kind: null }] }
-    : { kind: 'reefer' }
-)
+const normalizeTabId = (v) => String(v || '').trim()
+
+const defaultTabId = async () => {
+  const tab = await SanLuongTab.findOne().sort({ order: 1, createdAt: 1 }).select('_id').lean()
+  return tab ? String(tab._id) : ''
+}
 
 const normalizeItem = (item) => ({
+  tabId: normalizeTabId(item.tabId),
   kind: normalizeKind(item.kind),
   containerNo: String(item.containerNo || '').trim().toUpperCase(),
   nBg: String(item.nBg || '').trim(),
@@ -27,9 +30,70 @@ const normalizeItem = (item) => ({
   chiTietSc: String(item.chiTietSc || '').trim(),
 })
 
+router.get('/tabs', authMiddleware, async (req, res) => {
+  try {
+    const tabs = await SanLuongTab.find().sort({ order: 1, createdAt: 1 }).lean()
+    res.json(tabs)
+  } catch (err) {
+    res.status(500).json({ message: err.message })
+  }
+})
+
+router.post('/tabs', authMiddleware, async (req, res) => {
+  try {
+    const name = String(req.body.name || '').trim()
+    const kind = normalizeKind(req.body.kind)
+    if (!name) return res.status(400).json({ message: 'Nhập tên tab' })
+    const maxOrderDoc = await SanLuongTab.findOne().sort({ order: -1 }).select('order').lean()
+    const created = await SanLuongTab.create({
+      name,
+      kind,
+      order: (maxOrderDoc?.order || 0) + 1,
+    })
+    res.status(201).json(created)
+  } catch (err) {
+    res.status(500).json({ message: err.message })
+  }
+})
+
+router.put('/tabs/:id', authMiddleware, async (req, res) => {
+  try {
+    const name = String(req.body.name || '').trim()
+    if (!name) return res.status(400).json({ message: 'Nhập tên tab' })
+    const tab = await SanLuongTab.findById(req.params.id)
+    if (!tab) return res.status(404).json({ message: 'Không tìm thấy tab' })
+    if (tab.isDefault) {
+      return res.status(400).json({ message: 'Tab SL KHÔ mặc định không thể đổi tên' })
+    }
+    tab.name = name
+    await tab.save()
+    res.json(tab)
+  } catch (err) {
+    res.status(500).json({ message: err.message })
+  }
+})
+
+router.delete('/tabs/:id', authMiddleware, async (req, res) => {
+  try {
+    const tab = await SanLuongTab.findById(req.params.id)
+    if (!tab) return res.status(404).json({ message: 'Không tìm thấy tab' })
+    if (tab.isDefault) {
+      return res.status(400).json({ message: 'Không thể xóa tab SL KHÔ mặc định' })
+    }
+    const removedItems = await SanLuongHT.countDocuments({ tabId: String(tab._id) })
+    await SanLuongHT.deleteMany({ tabId: String(tab._id) })
+    await SanLuongTab.findByIdAndDelete(tab._id)
+    res.json({ deleted: true, removedItems })
+  } catch (err) {
+    res.status(500).json({ message: err.message })
+  }
+})
+
 router.get('/', authMiddleware, async (req, res) => {
   try {
-    const items = await SanLuongHT.find().sort({ order: 1, createdAt: 1 }).lean()
+    const tabId = normalizeTabId(req.query.tabId)
+    const filter = tabId ? { tabId } : {}
+    const items = await SanLuongHT.find(filter).sort({ order: 1, createdAt: 1 }).lean()
     res.json(items)
   } catch (err) {
     res.status(500).json({ message: err.message })
@@ -46,17 +110,23 @@ router.post('/import', authMiddleware, async (req, res) => {
     const uniqueMap = new Map()
     for (const raw of items) {
       const item = normalizeItem(raw)
-      if (item.containerNo) uniqueMap.set(`${item.kind}:${item.containerNo}`, item)
+      if (item.containerNo) uniqueMap.set(`${item.tabId}:${item.containerNo}`, item)
     }
     const normalized = [...uniqueMap.values()]
     if (!normalized.length) {
       return res.status(400).json({ message: 'Không có dòng dữ liệu hợp lệ' })
     }
 
+    if (normalized.some(i => !i.tabId)) {
+      const fallback = await defaultTabId()
+      if (!fallback) return res.status(400).json({ message: 'Chưa có tab để nhập dữ liệu' })
+      normalized.forEach(i => { if (!i.tabId) i.tabId = fallback })
+    }
+
     const existingDocs = await SanLuongHT.find(
-      { $or: normalized.map(i => ({ containerNo: i.containerNo, ...kindFilter(i.kind) })) }
-    ).select('kind containerNo').lean()
-    const existingSet = new Set(existingDocs.map(d => `${d.kind || 'dry'}:${d.containerNo}`))
+      { $or: normalized.map(i => ({ tabId: i.tabId, containerNo: i.containerNo })) }
+    ).select('tabId containerNo').lean()
+    const existingSet = new Set(existingDocs.map(d => `${d.tabId || ''}:${d.containerNo}`))
 
     const maxOrderDoc = await SanLuongHT.findOne().sort({ order: -1 }).select('order').lean()
     let nextOrder = (maxOrderDoc?.order || 0) + 1
@@ -72,8 +142,8 @@ router.post('/import', authMiddleware, async (req, res) => {
         remark: item.remark,
         chiTietSc: item.chiTietSc,
       }
-      if (existingSet.has(`${item.kind}:${item.containerNo}`)) {
-        return { updateOne: { filter: { containerNo: item.containerNo, ...kindFilter(item.kind) }, update: { $set: fields } } }
+      if (existingSet.has(`${item.tabId}:${item.containerNo}`)) {
+        return { updateOne: { filter: { tabId: item.tabId, containerNo: item.containerNo }, update: { $set: fields } } }
       }
       return { insertOne: { document: { ...item, order: nextOrder++ } } }
     })
@@ -91,6 +161,11 @@ router.post('/', authMiddleware, async (req, res) => {
     const item = normalizeItem(req.body)
     if (!item.containerNo) {
       return res.status(400).json({ message: 'Thiếu số container' })
+    }
+    if (!item.tabId) {
+      const fallback = await defaultTabId()
+      if (!fallback) return res.status(400).json({ message: 'Chưa có tab để thêm dữ liệu' })
+      item.tabId = fallback
     }
     const maxOrderDoc = await SanLuongHT.findOne().sort({ order: -1 }).select('order').lean()
     const created = await SanLuongHT.create({ ...item, order: (maxOrderDoc?.order || 0) + 1 })
@@ -122,6 +197,11 @@ router.post('/insert-many', authMiddleware, async (req, res) => {
     const normalized = items.map(normalizeItem).filter(i => i.containerNo)
     if (!normalized.length) {
       return res.status(400).json({ message: 'Không có dòng dữ liệu hợp lệ' })
+    }
+    if (normalized.some(i => !i.tabId)) {
+      const fallback = await defaultTabId()
+      if (!fallback) return res.status(400).json({ message: 'Chưa có tab để thêm dữ liệu' })
+      normalized.forEach(i => { if (!i.tabId) i.tabId = fallback })
     }
     const maxOrderDoc = await SanLuongHT.findOne().sort({ order: -1 }).select('order').lean()
     let nextOrder = (maxOrderDoc?.order || 0) + 1
@@ -165,7 +245,9 @@ router.put('/:id', authMiddleware, async (req, res) => {
     if (!item.containerNo) {
       return res.status(400).json({ message: 'Thiếu số container' })
     }
-    const updated = await SanLuongHT.findByIdAndUpdate(req.params.id, { $set: item }, { returnDocument: 'after' })
+    const update = { ...item }
+    if (!update.tabId) delete update.tabId
+    const updated = await SanLuongHT.findByIdAndUpdate(req.params.id, { $set: update }, { returnDocument: 'after' })
     if (!updated) return res.status(404).json({ message: 'Không tìm thấy dòng dữ liệu' })
     res.json(updated)
   } catch (err) {
