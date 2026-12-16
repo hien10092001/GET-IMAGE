@@ -432,6 +432,8 @@ function SanLuongHT() {
   const [estFileName, setEstFileName] = useState('')
   const [estItContainer, setEstItContainer] = useState(null)
   const [estItChecks, setEstItChecks] = useState({})
+  const [estMoneyTarget, setEstMoneyTarget] = useState('tienApr') // tienApr | tienHt
+  const [estDetailTarget, setEstDetailTarget] = useState('chiTietBg') // chiTietBg | chiTietSc
   const [previewOpen, setPreviewOpen] = useState(false)
   const [previewRows, setPreviewRows] = useState([])
   const [previewSelectedKeys, setPreviewSelectedKeys] = useState([])
@@ -441,6 +443,9 @@ function SanLuongHT() {
   const [previewSaving, setPreviewSaving] = useState(false)
   const [previewItKey, setPreviewItKey] = useState(null)
   const [previewItChecks, setPreviewItChecks] = useState({})
+  const [previewMoneyTarget, setPreviewMoneyTarget] = useState('tienApr') // tienApr | tienHt | none
+  const [previewDetailTarget, setPreviewDetailTarget] = useState('chiTietBg') // chiTietBg | chiTietSc | none
+  const [importMode, setImportMode] = useState('bg') // bg | apr
   const [form] = Form.useForm()
   const [bulkForm] = Form.useForm()
   const [tabForm] = Form.useForm()
@@ -515,6 +520,11 @@ function SanLuongHT() {
 
   const handleUpload = async (file) => {
     setUploading(true)
+    const mode = importMode === 'apr'
+      ? { money: 'tienHt', detail: 'chiTietSc' }
+      : { money: 'tienApr', detail: 'chiTietBg' }
+    setPreviewMoneyTarget(mode.money)
+    setPreviewDetailTarget(mode.detail)
     try {
       const buffer = await file.arrayBuffer()
       const wb = XLSX.read(buffer, { type: 'array' })
@@ -587,21 +597,27 @@ function SanLuongHT() {
         try {
           const { converted, subtotals } = await convertEstFile(file, loadEstSettings())
           rows = aggregateEstResults(converted, subtotals)
-            .map(r => ({
-              containerNo: String(r.container || '').trim().toUpperCase(),
-              nBg: formatDateValue(r.dateInYard),
-              nApr: '',
-              sztp: String(r.size ?? '').trim(),
-              nComplete: '',
-              nSc: '',
-              remark: DEFAULT_REMARK,
-              tienApr: String(r.subTotal ?? '').trim(),
-              tienHt: '',
-              chiTietSc: '',
-              chiTietBg: estRowLineText(r),
-              subs: r.subs || [],
-              itChecks: {},
-            }))
+            .map(r => {
+              const detail = estRowLineText(r)
+              const money = String(r.subTotal ?? '').trim()
+              return ({
+                containerNo: String(r.container || '').trim().toUpperCase(),
+                nBg: formatDateValue(r.dateInYard),
+                nApr: '',
+                sztp: String(r.size ?? '').trim(),
+                nComplete: '',
+                nSc: '',
+                remark: DEFAULT_REMARK,
+                subTotal: money,
+                estDetail: detail,
+                tienApr: mode.money === 'tienApr' ? money : '',
+                tienHt: mode.money === 'tienHt' ? money : '',
+                chiTietSc: mode.detail === 'chiTietSc' ? detail : '',
+                chiTietBg: mode.detail === 'chiTietBg' ? detail : '',
+                subs: r.subs || [],
+                itChecks: {},
+              })
+            })
             .filter(r => r.containerNo)
         } catch (estErr) {
           // Nếu nhận nhầm file EST, thử đọc theo format TONG WHL
@@ -624,6 +640,8 @@ function SanLuongHT() {
         const itChecks = r.itChecks || estRow?.itChecks || {}
         const line = estRowLineText({ subs, itChecks })
         const existing = existingMap.get(r.containerNo) || {}
+        const estDetail = r.estDetail || line || r.chiTietBg || estRowLineText(estRow || {})
+        const subTotal = r.subTotal || r.tienApr || String(estRow?.subTotal ?? '').trim()
         return {
           ...r,
           _key: `${stamp}-${index}`,
@@ -634,10 +652,12 @@ function SanLuongHT() {
           nComplete: r.nComplete || existing.nComplete || '',
           nSc: r.nSc || existing.nSc || '',
           remark: normalizeRemark(r.remark || existing.remark),
-          tienApr: r.tienApr || existing.tienApr || '',
-          tienHt: r.tienHt || existing.tienHt || '',
-          chiTietSc: r.chiTietSc || existing.chiTietSc || '',
-          chiTietBg: line || r.chiTietBg || existing.chiTietBg || '',
+          subTotal,
+          estDetail,
+          tienApr: mode.money === 'tienApr' ? (r.tienApr || subTotal) : (existing.tienApr || ''),
+          tienHt: mode.money === 'tienHt' ? (r.tienHt || subTotal) : (existing.tienHt || ''),
+          chiTietSc: mode.detail === 'chiTietSc' ? (r.chiTietSc || estDetail) : (existing.chiTietSc || ''),
+          chiTietBg: mode.detail === 'chiTietBg' ? (r.chiTietBg || estDetail) : (existing.chiTietBg || ''),
           subs,
           itChecks,
         }
@@ -1081,7 +1101,19 @@ function SanLuongHT() {
     try {
       const { converted, subtotals } = await convertEstFile(file, loadEstSettings())
       const rows = aggregateEstResults(converted, subtotals)
-        .map(r => ({ ...r, remark: DEFAULT_REMARK, updateExisting: true }))
+        .map(r => {
+          const money = String(r.subTotal ?? '').trim()
+          const detail = estRowLineText(r)
+          return {
+            ...r,
+            remark: DEFAULT_REMARK,
+            updateExisting: true,
+            tienApr: estMoneyTarget === 'tienApr' ? money : '',
+            tienHt: estMoneyTarget === 'tienHt' ? money : '',
+            chiTietBg: estDetailTarget === 'chiTietBg' ? detail : '',
+            chiTietSc: estDetailTarget === 'chiTietSc' ? detail : '',
+          }
+        })
       setEstRows(rows)
       setEstSelected([])
       setEstSearch('')
@@ -1105,6 +1137,8 @@ function SanLuongHT() {
       .forEach(r => {
         const existing = byCont.get(r.container)
         const nBg = formatDateValue(r.dateInYard)
+        const money = String(r.subTotal ?? '').trim()
+        const detail = estRowLineText(r)
         const base = {
           tabId: String(activeTab?._id || ''),
           kind: activeKind,
@@ -1112,9 +1146,10 @@ function SanLuongHT() {
           nBg,
           sztp: String(r.size ?? '').trim(),
           remark: normalizeRemark(r.remark),
-          tienApr: String(r.subTotal ?? '').trim(),
-          chiTietSc: '',
-          chiTietBg: estRowLineText(r),
+          tienApr: estMoneyTarget === 'tienApr' ? money : '',
+          tienHt: estMoneyTarget === 'tienHt' ? money : '',
+          chiTietSc: estDetailTarget === 'chiTietSc' ? detail : '',
+          chiTietBg: estDetailTarget === 'chiTietBg' ? detail : '',
         }
         if (existing && r.updateExisting !== false) {
           updates.push({
@@ -1122,16 +1157,21 @@ function SanLuongHT() {
             nBg: base.nBg || existing.nBg || '',
             sztp: base.sztp || existing.sztp || '',
             remark: normalizeRemark(base.remark || existing.remark),
-            tienApr: base.tienApr || existing.tienApr || '',
-            tienHt: existing.tienHt || '',
-            chiTietSc: existing.chiTietSc || '',
-            chiTietBg: base.chiTietBg || existing.chiTietBg || '',
+            tienApr: estMoneyTarget === 'tienApr' ? (money || existing.tienApr || '') : (existing.tienApr || ''),
+            tienHt: estMoneyTarget === 'tienHt' ? (money || existing.tienHt || '') : (existing.tienHt || ''),
+            chiTietSc: estDetailTarget === 'chiTietSc' ? (detail || existing.chiTietSc || '') : (existing.chiTietSc || ''),
+            chiTietBg: estDetailTarget === 'chiTietBg' ? (detail || existing.chiTietBg || '') : (existing.chiTietBg || ''),
             nApr: existing.nApr || '',
             nComplete: existing.nComplete || '',
             nSc: existing.nSc || '',
           })
         } else {
-          inserts.push(base)
+          inserts.push({
+            ...base,
+            nApr: '',
+            nComplete: '',
+            nSc: '',
+          })
         }
       })
     setEstSaving(true)
@@ -1281,6 +1321,7 @@ function SanLuongHT() {
 
   const openEdit = (record) => {
     setEditing(record)
+    form.resetFields()
     form.setFieldsValue({
       ...record,
       nBg: toDayjsValue(record.nBg),
@@ -1596,6 +1637,30 @@ function SanLuongHT() {
                 Click hoặc kéo thả file Excel TONG WHL
               </p>
             </Upload.Dragger>
+            <div className="mt-2" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span style={{ fontWeight: 600 }}>Chế độ file:</span>
+              <Segmented
+                size="small"
+                value={importMode}
+                onChange={v => {
+                  setImportMode(v)
+                  const m = v === 'apr'
+                    ? { money: 'tienHt', detail: 'chiTietSc' }
+                    : { money: 'tienApr', detail: 'chiTietBg' }
+                  setPreviewMoneyTarget(m.money)
+                  setPreviewDetailTarget(m.detail)
+                }}
+                options={[
+                  { value: 'bg', label: 'File BG' },
+                  { value: 'apr', label: 'File APR' },
+                ]}
+              />
+              <Tag color="blue">
+                {importMode === 'apr'
+                  ? 'SUB TOTAL → TIEN - HT, chi tiết → CHI TIẾT SC'
+                  : 'SUB TOTAL → TIEN - APR, chi tiết → CHI TIẾT BG'}
+              </Tag>
+            </div>
           </Col>
           <Col xs={24} md={15}>
             <Space wrap className="w-full">
@@ -1878,6 +1943,51 @@ function SanLuongHT() {
             {estFileName} - {estRows.length} container
           </Tag>
         )}
+        <div className="flex flex-wrap gap-2 items-center mb-3">
+          <Select
+            value={estMoneyTarget}
+            onChange={v => {
+              setEstMoneyTarget(v)
+              setPreviewMoneyTarget(v)
+              setEstRows(prev => prev.map(r => {
+                const money = String(r.subTotal ?? '').trim()
+                return {
+                  ...r,
+                  tienApr: v === 'tienApr' ? money : '',
+                  tienHt: v === 'tienHt' ? money : '',
+                }
+              }))
+            }}
+            style={{ width: 220 }}
+            options={[
+              { value: 'tienApr', label: 'SUB TOTAL → TIEN - APR' },
+              { value: 'tienHt', label: 'SUB TOTAL → TIEN - HT' },
+              { value: 'none', label: 'Không đổ SUB TOTAL' },
+            ]}
+          />
+          <Select
+            value={estDetailTarget}
+            onChange={v => {
+              setEstDetailTarget(v)
+              setPreviewDetailTarget(v)
+              setEstRows(prev => prev.map(r => {
+                const detail = estRowLineText(r)
+                return {
+                  ...r,
+                  chiTietBg: v === 'chiTietBg' ? detail : '',
+                  chiTietSc: v === 'chiTietSc' ? detail : '',
+                }
+              }))
+            }}
+            style={{ width: 240 }}
+            options={[
+              { value: 'chiTietBg', label: 'Chi tiết EST → CHI TIẾT BG' },
+              { value: 'chiTietSc', label: 'Chi tiết EST → CHI TIẾT SC' },
+              { value: 'none', label: 'Không đổ chi tiết EST' },
+            ]}
+          />
+          <Tag color="blue">Áp dụng khi bấm "Thêm ... container vào sản lượng"</Tag>
+        </div>
         {!estRows.length && (
           <Alert
             type="warning"
@@ -2109,6 +2219,47 @@ function SanLuongHT() {
           >
             Áp dụng LOẠI cho dòng đã chọn
           </Button>
+          <Select
+            value={previewMoneyTarget}
+            onChange={setPreviewMoneyTarget}
+            style={{ width: 190 }}
+            options={[
+              { value: 'tienHt', label: 'FILE APR: SUB TOTAL → TIEN - HT' },
+              { value: 'tienApr', label: 'FILE BG: SUB TOTAL → TIEN - APR' },
+              { value: 'none', label: 'Không đổ SUB TOTAL' },
+            ]}
+          />
+          <Select
+            value={previewDetailTarget}
+            onChange={setPreviewDetailTarget}
+            style={{ width: 210 }}
+            options={[
+              { value: 'chiTietSc', label: 'FILE APR: chi tiết → CHI TIẾT SC' },
+              { value: 'chiTietBg', label: 'FILE BG: chi tiết → CHI TIẾT BG' },
+              { value: 'none', label: 'Không đổ chi tiết EST' },
+            ]}
+          />
+          <Button
+            onClick={() => {
+              if (!previewSelectedKeys.length) return message.warning('Chọn ít nhất 1 dòng để áp dụng')
+              const selected = new Set(previewSelectedKeys)
+              setPreviewRows(prev => prev.map(r => {
+                if (!selected.has(r._key)) return r
+                const money = String(r.subTotal ?? r.tienApr ?? r.tienHt ?? '').trim()
+                const detail = String(r.estDetail ?? r.chiTietBg ?? r.chiTietSc ?? '').trim()
+                return {
+                  ...r,
+                  tienApr: previewMoneyTarget === 'tienApr' ? money : (previewMoneyTarget === 'none' ? '' : (r.tienApr || '')),
+                  tienHt: previewMoneyTarget === 'tienHt' ? money : (previewMoneyTarget === 'none' ? '' : (r.tienHt || '')),
+                  chiTietBg: previewDetailTarget === 'chiTietBg' ? detail : (previewDetailTarget === 'none' ? '' : (r.chiTietBg || '')),
+                  chiTietSc: previewDetailTarget === 'chiTietSc' ? detail : (previewDetailTarget === 'none' ? '' : (r.chiTietSc || '')),
+                }
+              }))
+              message.success(`Đã áp dụng cho ${previewSelectedKeys.length} dòng`)
+            }}
+          >
+            Áp dụng SUB TOTAL / CHI TIẾT
+          </Button>
           <Tag color="cyan">Tổng: {previewStats.total}</Tag>
           <Tag color="green">Mới: {previewStats.fresh}</Tag>
           <Tag color="orange">Đã có: {previewStats.existing}</Tag>
@@ -2259,7 +2410,7 @@ function SanLuongHT() {
         title={editing ? 'Sửa container' : 'Thêm container'}
         open={modalOpen}
         onOk={handleSave}
-        onCancel={() => { setModalOpen(false); setEditing(null) }}
+        onCancel={() => { form.resetFields(); setModalOpen(false); setEditing(null) }}
         okText={editing ? 'Cập nhật' : 'Thêm'}
         cancelText="Hủy"
         confirmLoading={saving}
