@@ -1464,6 +1464,28 @@ function SanLuongHT() {
     }
   }
 
+  const copyHtScSelected = async () => {
+    if (!selectedItems.length) return
+    const header = ['STT', 'NGÀY SC', 'CONT', 'GRADE', 'SIZE', 'LINE', 'STATUS', 'REMARK', 'Final amount']
+    const rows = selectedItems.map((r, i) => [
+      i + 1,
+      r.nSc || '',
+      r.containerNo || '',
+      '',
+      r.sztp || '',
+      '',
+      '',
+      'REPAIR COMPLETE',
+      r.tienHt || '',
+    ])
+    try {
+      await copyTable(rows, header)
+      message.success(`Đã copy HT-SC ${selectedItems.length} dòng`)
+    } catch {
+      message.error('Lỗi copy HT-SC')
+    }
+  }
+
   const exportExcel = () => {
     const rows = selectedItems.length > 0 ? selectedItems : visibleItems
     if (!rows.length) {
@@ -1644,6 +1666,7 @@ function SanLuongHT() {
                       { key: 'updateTienApr', label: 'TIEN - APR', icon: <DollarOutlined /> },
                       { key: 'copyRows', label: `Copy ${selectedRowKeys.length} dòng`, icon: <CopyOutlined /> },
                       { key: 'copyBaoGia', label: 'Copy mẫu báo giá', icon: <CopyOutlined /> },
+                      { key: 'copyHtSc', label: 'Copy HT-SC', icon: <CopyOutlined /> },
                       { key: 'deleteRows', label: `Xóa ${selectedRowKeys.length} dòng`, icon: <DeleteOutlined />, danger: true },
                     ]
                     const current = actionOptions.find(o => o.key === bulkAction)
@@ -1652,6 +1675,7 @@ function SanLuongHT() {
                       else if (bulkAction === 'updateTienApr') openBulkTienApr()
                       else if (bulkAction === 'copyRows') await copySelected()
                       else if (bulkAction === 'copyBaoGia') await copyBaoGiaSelected()
+                      else if (bulkAction === 'copyHtSc') await copyHtScSelected()
                     }
                     const mainButton = (
                       <Button
