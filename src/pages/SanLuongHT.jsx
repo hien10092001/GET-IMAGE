@@ -1583,38 +1583,57 @@ function SanLuongHT() {
         extra={fileNames[String(activeTab?._id || '')] ? <Tag color="cyan">{fileNames[String(activeTab?._id || '')]}</Tag> : null}
       >
         <Tabs
+          className="sanluong-ht-tabs"
           type="editable-card"
           activeKey={activeTab ? String(activeTab._id) : undefined}
           onChange={selectTab}
           onEdit={handleTabEdit}
           tabBarStyle={{ marginBottom: 0 }}
           style={{ marginBottom: 16 }}
-          items={tabs.map(tab => ({
+          items={tabs.map(tab => {
+            const isActive = String(tab._id) === String(activeTab?._id)
+            return ({
             key: String(tab._id),
             closable: !tab.isDefault && tabs.length > 1,
             label: (
               <Space size={6}>
-                <span>{tab.name}</span>
+                <span style={{ color: isActive ? '#fff' : undefined, fontWeight: isActive ? 700 : undefined }}>
+                  {tab.name}
+                </span>
                 {!tab.isDefault && (
                   <Tag color={tab.kind === 'reefer' ? 'cyan' : 'blue'} style={{ marginInlineEnd: 0 }}>
                     {tab.kind === 'reefer' ? 'LẠNH' : 'KHÔ'}
                   </Tag>
                 )}
-                <span style={{ color: '#8c8c8c', fontSize: 12 }}>
+                <span style={{ color: isActive ? 'rgba(255,255,255,0.9)' : '#8c8c8c', fontSize: 12, fontWeight: isActive ? 600 : undefined }}>
                   ({tabCounts[String(tab._id)] || 0})
                 </span>
                 {!tab.isDefault && (
                   <Tooltip title="Đổi tên tab">
                     <EditOutlined
-                      style={{ fontSize: 12, color: '#8c8c8c' }}
+                      style={{ fontSize: 12, color: isActive ? '#fff' : '#8c8c8c' }}
                       onClick={e => { e.stopPropagation(); openRenameTab(tab) }}
                     />
                   </Tooltip>
                 )}
               </Space>
             ),
-          }))}
+          })})}
         />
+        <style>{`
+          .sanluong-ht-tabs .ant-tabs-tab.ant-tabs-tab-active {
+            background: #fa8c16 !important;
+            border-color: #fa8c16 !important;
+          }
+          .sanluong-ht-tabs .ant-tabs-tab.ant-tabs-tab-active .ant-tabs-tab-btn,
+          .sanluong-ht-tabs .ant-tabs-tab.ant-tabs-tab-active .ant-tabs-tab-remove,
+          .sanluong-ht-tabs .ant-tabs-tab.ant-tabs-tab-active .anticon-close {
+            color: #fff !important;
+          }
+          .sanluong-ht-tabs .ant-tabs-tab.ant-tabs-tab-active:hover {
+            background: #f57a00 !important;
+          }
+        `}</style>
         {!tabs.length && (
           <Alert
             className="mb-3"
