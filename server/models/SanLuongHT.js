@@ -43,6 +43,21 @@ const sanLuongHTSchema = new mongoose.Schema({
     default: '',
     trim: true,
   },
+  nVs: {
+    type: String,
+    default: '',
+    trim: true,
+  },
+  nPti: {
+    type: String,
+    default: '',
+    trim: true,
+  },
+  nGuiHinh: {
+    type: String,
+    default: '',
+    trim: true,
+  },
   remark: {
     type: String,
     default: '',
@@ -64,6 +79,11 @@ const sanLuongHTSchema = new mongoose.Schema({
     trim: true,
   },
   chiTietBg: {
+    type: String,
+    default: '',
+    trim: true,
+  },
+  chiTietApp: {
     type: String,
     default: '',
     trim: true,

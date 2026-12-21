@@ -4,9 +4,10 @@ import {
   PlusOutlined, DeleteOutlined, EditOutlined, ExportOutlined,
   UploadOutlined, SearchOutlined, FileExcelOutlined, SaveOutlined, CopyOutlined,
   TranslationOutlined, CalendarOutlined, DollarOutlined, CheckSquareOutlined,
-  EyeOutlined, DownOutlined,
+  EyeOutlined, DownOutlined, HistoryOutlined,
 } from '@ant-design/icons'
 import dayjs from 'dayjs'
+import * as XLSXStyle from 'xlsx-js-style'
 import api from '../services/api'
 import { aggregateEstResults, convertEstFile, loadEstSettings } from '../services/estConvert'
 import { copyTable } from '../services/clipboard'
@@ -85,13 +86,22 @@ const renderChiTietSc = (v) => {
   )
 }
 
-const BULK_DATE_FIELDS = [
+const BULK_DATE_FIELDS_DRY = [
   { key: 'nApr', label: 'N - APR' },
   { key: 'nComplete', label: 'N - COMPLETE' },
   { key: 'nSc', label: 'N - SC' },
 ]
 
-const EXPORT_COLUMNS = [
+const BULK_DATE_FIELDS_REEFER = [
+  { key: 'nApr', label: 'N - APR' },
+  { key: 'nSc', label: 'N - SC' },
+  { key: 'nVs', label: 'N - VS' },
+  { key: 'nPti', label: 'N - PTI' },
+]
+
+const getBulkDateFields = (kind) => (kind === 'reefer' ? BULK_DATE_FIELDS_REEFER : BULK_DATE_FIELDS_DRY)
+
+const EXPORT_COLUMNS_DRY = [
   { key: 'containerNo', title: 'CONT', file: 'CONT' },
   { key: 'nBg', title: 'N - BG', file: 'N -BG' },
   { key: 'nApr', title: 'N - APR', file: 'N - APR' },
@@ -104,6 +114,24 @@ const EXPORT_COLUMNS = [
   { key: 'chiTietSc', title: 'CHI TIẾT SC', file: 'CHI TIẾT SC' },
   { key: 'chiTietBg', title: 'CHI TIẾT BG', file: 'CHI TIẾT BG' },
 ]
+
+// Theo file "THEO DÕI PAP RF T12.26 - GUI HIEN.xlsx" (sheet TONG)
+const EXPORT_COLUMNS_REEFER = [
+  { key: 'containerNo', title: 'CONT', file: 'CONT' },
+  { key: 'sztp', title: 'SZTP', file: 'SZTP' },
+  { key: 'nBg', title: 'N - BG', file: 'N - BG' },
+  { key: 'nApr', title: 'N - APR', file: 'N - APR' },
+  { key: 'nSc', title: 'N - SC', file: 'N - SC' },
+  { key: 'nVs', title: 'N - VS', file: 'N - VS' },
+  { key: 'nPti', title: 'N - PTI', file: 'N - PTI' },
+  { key: 'tienApr', title: 'TIEN - APR', file: 'TIEN - APR' },
+  { key: 'tienHt', title: 'TIEN - HT', file: 'TIEN - HT' },
+  { key: 'nGuiHinh', title: 'N - GỬI HÌNH', file: 'N - GỬI HÌNH' },
+  { key: 'chiTietApp', title: 'CHI TIẾT APP', file: 'CHI TIẾT APP' },
+  { key: 'chiTietBg', title: 'CHI TIẾT BG', file: 'CHI TIẾT BG' },
+]
+
+const getExportColumns = (kind) => (kind === 'reefer' ? EXPORT_COLUMNS_REEFER : EXPORT_COLUMNS_DRY)
 
 const TAB_PREVIEW_COLUMNS = [
   { key: 'containerNo', title: 'CONT', width: 150 },
@@ -222,9 +250,12 @@ const normalizeRemark = (value) => {
 
 const REMARK_SELECT_OPTIONS = REMARK_OPTIONS.map(v => ({ value: v, label: v }))
 
-const exportRowValues = (r) => EXPORT_COLUMNS.map(c => (
-  c.key === 'remark' ? normalizeRemark(r.remark) : (r[c.key] ?? '')
-))
+const exportRowValues = (r, cols) => (cols || EXPORT_COLUMNS_DRY).map(c => {
+  const v = r[c.key] ?? ''
+  if (c.key === 'remark') return normalizeRemark(v)
+  if (['nBg', 'nApr', 'nSc', 'nComplete', 'nVs', 'nPti'].includes(c.key)) return formatDateValue(v)
+  return v
+})
 
 const isContHeader = (v) => {
   const h = normalizeHeader(v)
@@ -314,11 +345,15 @@ const parseRows = (aoa) => {
     sztp: pickCol(['SZTP', 'SIZE', 'SZ', 'LOAI', 'ISO'], true),
     nComplete: pickCol(['N-COMPLETE', 'NCOMPLETE', 'COMPLETE', 'NGAYCOMPLETE', 'NGAYHOANTAT', 'HOANTAT'], true),
     nSc: pickCol(['N-SC', 'NSC', 'NGAYSC', 'NGAYSUACHUA'], true),
+    nVs: pickCol(['N-VS', 'NVS', 'NGAYVS', 'NGAYVESINH'], true),
+    nPti: pickCol(['N-PTI', 'NPTI', 'NGAYPTI'], true),
+    nGuiHinh: pickCol(['N-GUIHINH', 'NGUIHINH', 'GUIHINH'], true),
     remark: pickCol(['REMARK', 'GHICHU', 'NOTE', 'TINHTRANG'], true),
     tienApr: pickCol(['TIEN-APR', 'TIENAPR', 'TIENAPPR'], true),
     tienHt: pickCol(['TIEN-HT', 'TIENHT'], true),
     chiTietSc: pickCol(['CHITIETSC', 'CHITIET', 'SCDETAIL', 'NOIDUNGSC'], true),
     chiTietBg: pickCol(['CHITIETBG', 'CHITIETBAOGIA', 'NOIDUNGBG'], true),
+    chiTietApp: pickCol(['CHITIETAPP', 'CHITIETAP', 'NOIDUNGAPP'], true),
   }
   if (idx.containerNo < 0) throw new Error('Không tìm thấy cột CONT trong file')
 
@@ -340,11 +375,15 @@ const parseRows = (aoa) => {
       sztp: String(get(r, idx.sztp) ?? '').trim(),
       nComplete: formatDateValue(get(r, idx.nComplete)),
       nSc: formatDateValue(get(r, idx.nSc)),
+      nVs: formatDateValue(get(r, idx.nVs)),
+      nPti: formatDateValue(get(r, idx.nPti)),
+      nGuiHinh: String(get(r, idx.nGuiHinh) ?? '').trim(),
       remark: String(get(r, idx.remark) ?? '').trim(),
       tienApr: String(get(r, idx.tienApr) ?? '').trim(),
       tienHt: String(get(r, idx.tienHt) ?? '').trim(),
       chiTietSc: String(get(r, idx.chiTietSc) ?? '').trim(),
       chiTietBg: String(get(r, idx.chiTietBg) ?? '').trim(),
+      chiTietApp: String(get(r, idx.chiTietApp) ?? '').trim(),
     }))
 }
 
@@ -365,20 +404,16 @@ const renderNAprCell = (record) => {
   return <Tag color={days < 3 ? 'green' : 'red'}>{days} ngày</Tag>
 }
 
-const tableColumns = (onEdit, onDelete, opts = {}) => [
-  { title: 'STT', key: 'stt', width: 55, fixed: 'left', render: (_, __, i) => i + 1 },
-  { title: 'CONT', dataIndex: 'containerNo', key: 'containerNo', width: 165, fixed: 'left', ellipsis: true, onCell: () => ({ style: { whiteSpace: 'nowrap' } }) },
-  { title: 'SZTP', dataIndex: 'sztp', key: 'sztp', width: 80, align: 'center' },
-  { title: 'N - BG', dataIndex: 'nBg', key: 'nBg', width: 110, align: 'center' },
-  { title: 'N - APR', dataIndex: 'nApr', key: 'nApr', width: 130, align: 'center', render: (v, record) => (opts.showAgeChip ? renderNAprCell(record) : v) },
-  { title: 'N - COMPLETE', dataIndex: 'nComplete', key: 'nComplete', width: 130, align: 'center' },
-  { title: 'N - SC', dataIndex: 'nSc', key: 'nSc', width: 115, align: 'center' },
-  { title: 'LOẠI', dataIndex: 'remark', key: 'remark', width: 110, ellipsis: true, render: v => (v ? normalizeRemark(v) : '-') },
-  { title: 'TIEN - APR', dataIndex: 'tienApr', key: 'tienApr', width: 120, align: 'right', render: v => v || '-' },
-  { title: 'TIEN - HT', dataIndex: 'tienHt', key: 'tienHt', width: 120, align: 'right', render: v => v || '-' },
-  { title: 'CHI TIẾT SC', dataIndex: 'chiTietSc', key: 'chiTietSc', width: 560, render: renderChiTietSc },
-  { title: 'CHI TIẾT BG', dataIndex: 'chiTietBg', key: 'chiTietBg', width: 320, ellipsis: true, render: v => v || '-' },
-  {
+const tableColumns = (onEdit, onDelete, opts = {}) => {
+  const kind = opts.kind === 'reefer' ? 'reefer' : 'dry'
+  const commonStart = [
+    { title: 'STT', key: 'stt', width: 55, fixed: 'left', render: (_, __, i) => i + 1 },
+    { title: 'CONT', dataIndex: 'containerNo', key: 'containerNo', width: 165, fixed: 'left', ellipsis: true, onCell: () => ({ style: { whiteSpace: 'nowrap' } }) },
+    { title: 'SZTP', dataIndex: 'sztp', key: 'sztp', width: 80, align: 'center' },
+    { title: 'N - BG', dataIndex: 'nBg', key: 'nBg', width: 110, align: 'center' },
+    { title: 'N - APR', dataIndex: 'nApr', key: 'nApr', width: 130, align: 'center', render: (v, record) => (opts.showAgeChip ? renderNAprCell(record) : v) },
+  ]
+  const actionCol = {
     title: 'Hành động', key: 'action', width: 90, fixed: 'right',
     render: (_, record) => (
       <Space size={0}>
@@ -392,8 +427,35 @@ const tableColumns = (onEdit, onDelete, opts = {}) => [
         </Popconfirm>
       </Space>
     ),
-  },
-]
+  }
+
+  if (kind === 'reefer') {
+    return [
+      ...commonStart,
+      { title: 'N - SC', dataIndex: 'nSc', key: 'nSc', width: 110, align: 'center' },
+      { title: 'N - VS', dataIndex: 'nVs', key: 'nVs', width: 110, align: 'center' },
+      { title: 'N - PTI', dataIndex: 'nPti', key: 'nPti', width: 110, align: 'center' },
+      { title: 'TIEN - APR', dataIndex: 'tienApr', key: 'tienApr', width: 120, align: 'right', render: v => v || '-' },
+      { title: 'TIEN - HT', dataIndex: 'tienHt', key: 'tienHt', width: 120, align: 'right', render: v => v || '-' },
+      { title: 'N - GỬI HÌNH', dataIndex: 'nGuiHinh', key: 'nGuiHinh', width: 115, align: 'center', render: v => v || '-' },
+      { title: 'CHI TIẾT APP', dataIndex: 'chiTietApp', key: 'chiTietApp', width: 420, render: renderChiTietSc },
+      { title: 'CHI TIẾT BG', dataIndex: 'chiTietBg', key: 'chiTietBg', width: 320, ellipsis: true, render: v => v || '-' },
+      actionCol,
+    ]
+  }
+
+  return [
+    ...commonStart,
+    { title: 'N - COMPLETE', dataIndex: 'nComplete', key: 'nComplete', width: 130, align: 'center' },
+    { title: 'N - SC', dataIndex: 'nSc', key: 'nSc', width: 115, align: 'center' },
+    { title: 'LOẠI', dataIndex: 'remark', key: 'remark', width: 110, ellipsis: true, render: v => (v ? normalizeRemark(v) : '-') },
+    { title: 'TIEN - APR', dataIndex: 'tienApr', key: 'tienApr', width: 120, align: 'right', render: v => v || '-' },
+    { title: 'TIEN - HT', dataIndex: 'tienHt', key: 'tienHt', width: 120, align: 'right', render: v => v || '-' },
+    { title: 'CHI TIẾT SC', dataIndex: 'chiTietSc', key: 'chiTietSc', width: 560, render: renderChiTietSc },
+    { title: 'CHI TIẾT BG', dataIndex: 'chiTietBg', key: 'chiTietBg', width: 320, ellipsis: true, render: v => v || '-' },
+    actionCol,
+  ]
+}
 
 function SanLuongHT() {
   const [items, setItems] = useState([])
@@ -404,6 +466,20 @@ function SanLuongHT() {
   const [tabStep, setTabStep] = useState(0)
   const [tabPreviewKind, setTabPreviewKind] = useState('dry')
   const [editingTab, setEditingTab] = useState(null)
+  const [sitOpen, setSitOpen] = useState(false)
+  const [sitRows, setSitRows] = useState([])
+  const [sitFileName, setSitFileName] = useState('')
+  const [sitUploading, setSitUploading] = useState(false)
+  const [sitSearch, setSitSearch] = useState('')
+  const [sitPane, setSitPane] = useState('create')
+  const [sitHistory, setSitHistory] = useState([])
+  const [sitHistoryLoading, setSitHistoryLoading] = useState(false)
+  const [sitViewOpen, setSitViewOpen] = useState(false)
+  const [sitViewHistory, setSitViewHistory] = useState(null)
+  const [sitEditOpen, setSitEditOpen] = useState(false)
+  const [sitEditingHistory, setSitEditingHistory] = useState(null)
+  const [sitEditingRows, setSitEditingRows] = useState([])
+  const [sitHistorySaving, setSitHistorySaving] = useState(false)
   const [search, setSearch] = useState('')
   const [completeRange, setCompleteRange] = useState(null)
   const [remarkFilter, setRemarkFilter] = useState([])
@@ -449,9 +525,19 @@ function SanLuongHT() {
   const [form] = Form.useForm()
   const [bulkForm] = Form.useForm()
   const [tabForm] = Form.useForm()
+  const [sitHistoryForm] = Form.useForm()
   const [editItOpen, setEditItOpen] = useState(false)
   const [editItItems, setEditItItems] = useState([])
   const [editItChecks, setEditItChecks] = useState({})
+
+  const filteredSitRows = useMemo(() => {
+    const keyword = sitSearch.trim().toUpperCase()
+    if (!keyword) return sitRows
+    return sitRows.filter(r => (
+      String(r.container || '').toUpperCase().includes(keyword) ||
+      String(r.estimateNo || '').toUpperCase().includes(keyword)
+    ))
+  }, [sitRows, sitSearch])
 
   const activeTab = useMemo(
     () => tabs.find(t => String(t._id) === String(activeTabId)) || tabs[0] || null,
@@ -459,6 +545,8 @@ function SanLuongHT() {
   )
 
   const activeKind = activeTab?.kind === 'reefer' ? 'reefer' : 'dry'
+  const activeExportColumns = useMemo(() => getExportColumns(activeKind), [activeKind])
+  const activeBulkDateFields = useMemo(() => getBulkDateFields(activeKind), [activeKind])
 
   const tabItems = useMemo(
     () => items.filter(i => String(i.tabId || '') === String(activeTab?._id || '')),
@@ -1211,15 +1299,19 @@ function SanLuongHT() {
     setEditingTab(null)
     setTabStep(0)
     tabForm.resetFields()
-    tabForm.setFieldsValue({ name: 'SL KHÔ', kind: 'dry' })
+    tabForm.setFieldsValue({ name: 'SL KHÔ', kind: 'dry', enableSitCang: false })
     setTabModalOpen(true)
   }
 
   const openRenameTab = (tab) => {
-    if (!tab || tab.isDefault) return
+    if (!tab) return
     setEditingTab(tab)
     setTabStep(0)
-    tabForm.setFieldsValue({ name: tab.name, kind: tab.kind })
+    tabForm.setFieldsValue({
+      name: tab.name,
+      kind: tab.kind,
+      enableSitCang: !!tab.enableSitCang,
+    })
     setTabModalOpen(true)
   }
 
@@ -1252,13 +1344,20 @@ function SanLuongHT() {
       const values = await tabForm.validateFields()
       setTabSaving(true)
       if (editingTab) {
-        const res = await api.put(`/sanluong-ht/tabs/${editingTab._id}`, { name: values.name })
+        const res = await api.put(`/sanluong-ht/tabs/${editingTab._id}`, {
+          name: values.name,
+          enableSitCang: !!values.enableSitCang,
+        })
         setTabs(prev => prev.map(t => (
           String(t._id) === String(editingTab._id) ? { ...t, ...res.data } : t
         )))
         message.success('Đã đổi tên tab')
       } else {
-        const res = await api.post('/sanluong-ht/tabs', { name: values.name, kind: values.kind })
+        const res = await api.post('/sanluong-ht/tabs', {
+          name: values.name,
+          kind: values.kind,
+          enableSitCang: !!values.enableSitCang,
+        })
         setTabs(prev => [...prev, res.data])
         selectTab(String(res.data._id))
         message.success('Đã tạo tab')
@@ -1328,6 +1427,8 @@ function SanLuongHT() {
       nApr: toDayjsValue(record.nApr),
       nComplete: toDayjsValue(record.nComplete),
       nSc: toDayjsValue(record.nSc),
+      nVs: toDayjsValue(record.nVs),
+      nPti: toDayjsValue(record.nPti),
       remark: normalizeRemark(record.remark),
     })
     setModalOpen(true)
@@ -1345,11 +1446,15 @@ function SanLuongHT() {
         sztp: String(values.sztp || '').trim(),
         nComplete: dateValueToText(values.nComplete),
         nSc: dateValueToText(values.nSc),
+        nVs: dateValueToText(values.nVs),
+        nPti: dateValueToText(values.nPti),
+        nGuiHinh: String(values.nGuiHinh ?? '').trim(),
         remark: normalizeRemark(values.remark),
         tienApr: String(values.tienApr || '').trim(),
         tienHt: String(values.tienHt || '').trim(),
         chiTietSc: String(values.chiTietSc || '').trim(),
         chiTietBg: String(values.chiTietBg || '').trim(),
+        chiTietApp: String(values.chiTietApp || '').trim(),
       }
       setSaving(true)
       if (editing) {
@@ -1398,7 +1503,7 @@ function SanLuongHT() {
     const rows = tabItems.filter(i => selectedRowKeys.includes(i._id))
     const info = {}
     const switches = {}
-    for (const f of BULK_DATE_FIELDS) {
+    for (const f of activeBulkDateFields) {
       const vals = rows
         .map(r => String(formatDateValue(r[f.key]) || '').trim())
         .filter(Boolean)
@@ -1415,14 +1520,14 @@ function SanLuongHT() {
     setBulkSwitches(switches)
     bulkForm.resetFields()
     bulkForm.setFieldsValue(Object.fromEntries(
-      BULK_DATE_FIELDS.map(f => [f.key, info[f.key].value])
+      activeBulkDateFields.map(f => [f.key, info[f.key].value])
     ))
     setBulkOpen(true)
   }
 
   const handleBulkDates = async () => {
     if (!selectedRowKeys.length) return
-    const fields = BULK_DATE_FIELDS.filter(f => {
+    const fields = activeBulkDateFields.filter(f => {
       const info = bulkInfo[f.key] || {}
       return !info.hasData || bulkSwitches[f.key]
     })
@@ -1477,8 +1582,9 @@ function SanLuongHT() {
 
   const copySelected = async () => {
     if (!selectedItems.length) return
-    const header = ['STT', ...EXPORT_COLUMNS.map(c => c.title)]
-    const rows = selectedItems.map((r, i) => [i + 1, ...exportRowValues(r)])
+    const cols = activeExportColumns
+    const header = ['STT', ...cols.map(c => c.title)]
+    const rows = selectedItems.map((r, i) => [i + 1, ...exportRowValues(r, cols)])
     try {
       await copyTable(rows, header)
       message.success(`Đã copy ${selectedItems.length} dòng`)
@@ -1486,7 +1592,6 @@ function SanLuongHT() {
       message.error('Lỗi copy')
     }
   }
-
   const copyBaoGiaSelected = async () => {
     if (!selectedItems.length) return
     const header = ['STT', 'CONTAINER', 'SIZE CONT', 'TOTAL', 'EOR DATE']
@@ -1527,40 +1632,413 @@ function SanLuongHT() {
     }
   }
 
+// EOR SIT port format (reference: EOR 10102026.xls)
+const SIT_EOR_PREFIX = 'RP741'
+
+const SIT_EOR_HEADERS = [
+  'ESTIMATE  NO.', 'CONTAINER NO.', 'CONTAINER TYPE', 'REPAIR COMPANY CODE', 'AGENT CODE',
+  'CTN STATUS', 'ONHIRE FLAG', 'DPP', 'DPP CURRENCY', 'LABOUR RATE', 'CURRENCY', 'ESTIMATE_DATE',
+  'REMARK', 'Component Code', 'LOCATION CODE', 'DAMAGE CODE', 'REPAIR CODE', 'MATERIAL CODE',
+  'SPARE PARTS NO.', 'LENGTH(CM)', 'WIDTH(CM)', 'QUANTITY', 'HOUR', 'LAHOUR', 'MATERIAL RATE',
+  'MATERIAL', 'LIABLE PART',
+]
+
+const sitEorDate = (value) => {
+  if (value && typeof value === 'object' && value instanceof Date) return dayjs(value).format('YYMMDD')
+  const raw = String(value ?? '').trim()
+  const m = raw.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{2,4})$/)
+  if (m) {
+    let year = Number(m[3])
+    if (year < 100) year += 2000
+    return dayjs().year(year).month(Number(m[2]) - 1).date(Number(m[1])).format('YYMMDD')
+  }
+  const d = dayjs(raw)
+  return d.isValid() ? d.format('YYMMDD') : ''
+}
+
+const sitEorFullDate = (value) => {
+  const short = sitEorDate(value)
+  return short ? `20${short}` : ''
+}
+
+const parseSitEorFile = (wb) => {
+  for (const sheetName of wb.SheetNames) {
+    const ws = wb.Sheets[sheetName]
+    if (!ws) continue
+    const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: true })
+    const headerIdx = aoa.findIndex(r => {
+      const h = r.map(normalizeHeader)
+      return h.includes('CONTAINER') && h.includes('COMCODE') && h.includes('COMPONENTSDETAILS')
+    })
+    if (headerIdx < 0) continue
+    const header = aoa[headerIdx].map(normalizeHeader)
+    const col = (name) => header.indexOf(name)
+    const idx = {
+      seq: col('SEQ'), date: header.findIndex(h => h.startsWith('DATEOFEST')),
+      container: col('CONTAINER'), size: col('SIZE'),
+      it: col('IT'), com: col('COMCODE'), detail: col('COMPONENTSDETAILS'),
+      loc: col('LOC'), damage: header.findIndex(h => h.startsWith('DMCODE')),
+      repair: header.findIndex(h => h.startsWith('RPCODE')),
+      length: col('LTH'), width: col('WDT'), qty: col('QTY'),
+      hour: col('HOURS'), labor: header.findIndex(h => h.startsWith('LABORCOST')),
+      material: header.findIndex(h => h.startsWith('MATERIALCOST')),
+    }
+    const out = []
+    let current = null
+    let seq = 0
+    const seqSeen = new Set()
+    for (let i = headerIdx + 1; i < aoa.length; i++) {
+      const r = aoa[i] || []
+      const cont = String(r[idx.container] ?? '').trim().toUpperCase()
+      if (cont && isContainerNoValue(cont)) {
+        const seqRaw = String(r[idx.seq] ?? '').trim()
+        const seqNum = Number(seqRaw)
+        if (Number.isFinite(seqNum) && seqNum > 0 && !seqSeen.has(seqNum)) {
+          seqSeen.add(seqNum)
+          seq = seqNum
+        } else {
+          seq += 1
+          seqSeen.add(seq)
+        }
+        const dateRaw = r[idx.date]
+        let estDate = sitEorDate(dateRaw)
+        if (!estDate) estDate = dayjs().format('YYMMDD')
+        current = {
+          seq,
+          estDate,
+          estimateDate: `${sitEorFullDate(dateRaw) || `20${estDate}`}11`,
+          container: cont,
+          size: String(r[idx.size] ?? '').trim(),
+        }
+      }
+      if (!current) continue
+      const com = String(r[idx.com] ?? '').trim()
+      if (!com) continue
+      const get = (i) => (i >= 0 ? String(r[i] ?? '').trim() : '')
+      const labor = get(idx.labor)
+      const material = get(idx.material)
+      const qty = get(idx.qty) || '1'
+      const length = get(idx.length)
+      const width = get(idx.width)
+      out.push({
+        _key: `sit-${sheetName}-${i}`,
+        estimateNo: `${SIT_EOR_PREFIX}${current.estDate}${String(current.seq).padStart(3, '0')}`,
+        estimateDate: current.estimateDate,
+        container: current.container,
+        size: current.size,
+        labor,
+        component: com,
+        location: get(idx.loc),
+        damage: get(idx.damage),
+        repair: get(idx.repair),
+        length,
+        width,
+        qty,
+        hour: '1',
+        material: material || labor,
+      })
+    }
+    if (out.length) return out
+  }
+  throw new Error('Khong doc duoc du lieu EOR SIT')
+}
+
+const sitNumeric = (v) => {
+  if (v === '' || v === null || v === undefined) return ''
+  const n = Number(String(v).replace(',', '.'))
+  return Number.isFinite(n) ? n : String(v)
+}
+
+const exportSitEorRows = (rows) => {
+  return rows.map(r => [
+    r.estimateNo,
+    r.container,
+    sitNumeric(r.size),
+    'PAP',
+    'SITSGN',
+    'DE',
+    'N',
+    '',
+    '',
+    sitNumeric(r.labor),
+    'USD',
+    r.estimateDate,
+    '',
+    r.component,
+    r.location,
+    r.damage,
+    r.repair,
+    '',
+    '',
+    sitNumeric(r.length),
+    sitNumeric(r.width),
+    sitNumeric(r.qty),
+    1,
+    1,
+    sitNumeric(r.material),
+    sitNumeric(r.material),
+    'U',
+  ])
+}
+
+const SIT_PREVIEW_COLUMNS = [
+  { title: 'ESTIMATE NO.', dataIndex: 'estimateNo', key: 'estimateNo', width: 160 },
+  { title: 'ESTIMATE DATE', dataIndex: 'estimateDate', key: 'estimateDate', width: 130 },
+  { title: 'CONT', dataIndex: 'container', key: 'container', width: 130 },
+  { title: 'SIZE', dataIndex: 'size', key: 'size', width: 80 },
+  { title: 'COMP', dataIndex: 'component', key: 'component', width: 90 },
+  { title: 'LOC', dataIndex: 'location', key: 'location', width: 90 },
+  { title: 'DM', dataIndex: 'damage', key: 'damage', width: 70 },
+  { title: 'RP', dataIndex: 'repair', key: 'repair', width: 70 },
+  { title: 'LENGTH', dataIndex: 'length', key: 'length', width: 90 },
+  { title: 'WIDTH', dataIndex: 'width', key: 'width', width: 90 },
+  { title: 'QTY', dataIndex: 'qty', key: 'qty', width: 70 },
+  { title: 'HOUR', dataIndex: 'hour', key: 'hour', width: 70 },
+  { title: 'LABOUR RATE', dataIndex: 'labor', key: 'labor', width: 110 },
+  { title: 'MATERIAL', dataIndex: 'material', key: 'material', width: 100 },
+]
+
+const SIT_THIN_BORDER = {
+  top: { style: 'thin', color: { rgb: 'FF000000' } },
+  bottom: { style: 'thin', color: { rgb: 'FF000000' } },
+  left: { style: 'thin', color: { rgb: 'FF000000' } },
+  right: { style: 'thin', color: { rgb: 'FF000000' } },
+}
+
+const SIT_FILL_COLORS = {
+  9: 'FF99CCFF', // LABOUR RATE
+  11: 'FF0066CC', // ESTIMATE_DATE
+  14: 'FFFFFFFF', // Component Code
+  15: 'FF0066CC', // LOCATION CODE
+  16: 'FF0066CC', // DAMAGE CODE
+  17: 'FF0066CC', // REPAIR CODE
+  19: 'FF99CCFF', // LENGTH
+  20: 'FF99CCFF', // WIDTH
+  21: 'FFFFFFFF', // QUANTITY
+  22: 'FFFFFFFF', // HOUR
+  23: 'FFFFFFFF', // LAHOUR
+  24: 'FF99CCFF', // MATERIAL RATE
+  25: 'FFFFFFFF', // MATERIAL
+}
+
+const SIT_WHITE_TEXT_COLUMNS = new Set([11, 15, 16, 17])
+
+const sitCellStyle = (colIdx, isHeader) => ({
+  font: {
+    bold: true,
+    sz: 10,
+    color: { rgb: (!isHeader && SIT_WHITE_TEXT_COLUMNS.has(colIdx)) ? 'FFFFFFFF' : 'FF000000' },
+  },
+  fill: {
+    patternType: 'solid',
+    fgColor: { rgb: isHeader ? 'FFFFCC00' : (SIT_FILL_COLORS[colIdx] || 'FFFFFFFF') },
+  },
+  border: SIT_THIN_BORDER,
+  alignment: { horizontal: 'center', vertical: 'center', wrapText: true },
+  ...(!isHeader && colIdx === 9 ? { numFmt: '0.00' } : {}),
+})
+
+const styleSitEorSheet = (ws, rowCount) => {
+  for (let r = 0; r <= rowCount; r++) {
+    for (let c = 0; c < SIT_EOR_HEADERS.length; c++) {
+      const addr = XLSXStyle.utils.encode_cell({ r, c })
+      if (!ws[addr]) ws[addr] = { t: 's', v: '' }
+      ws[addr].s = sitCellStyle(c, r === 0)
+    }
+  }
+}
+
+const buildSitWorkbook = (rows) => {
+  const body = exportSitEorRows(rows)
+  const ws = XLSXStyle.utils.aoa_to_sheet([SIT_EOR_HEADERS, ...body])
+  ws['!cols'] = SIT_EOR_HEADERS.map(h => ({
+    wch: ['ESTIMATE  NO.', 'CONTAINER NO.', 'ESTIMATE_DATE'].includes(h) ? 20 : (h.length > 12 ? 18 : 14),
+  }))
+  styleSitEorSheet(ws, body.length)
+  const wb = XLSXStyle.utils.book_new()
+  XLSXStyle.utils.book_append_sheet(wb, ws, 'Sheet1')
+  return wb
+}
+
+const normalizeSitHistoryRows = (rows) => (Array.isArray(rows) ? rows : []).map((r, i) => ({
+  ...r,
+  _key: String(r?._key || `eor-history-row-${i}`),
+  hour: r?.hour || '1',
+}))
+
+  const loadSitHistory = async () => {
+    setSitHistoryLoading(true)
+    try {
+      const res = await api.get('/sanluong-ht/eor-history', {
+        params: { tabId: activeTab?._id || '' },
+      })
+      setSitHistory(res.data || [])
+    } catch (e) {
+      message.error(e.response?.data?.message || 'Lỗi tải lịch sử EOR')
+    } finally {
+      setSitHistoryLoading(false)
+    }
+  }
+
+  const openSitCang = () => {
+    setSitPane('create')
+    setSitRows([])
+    setSitFileName('')
+    setSitSearch('')
+    setSitOpen(true)
+    loadSitHistory()
+  }
+
+  const handleSitUpload = async (file) => {
+    setSitUploading(true)
+    try {
+      const buffer = await file.arrayBuffer()
+      const wb = XLSX.read(buffer, { type: 'array' })
+      const rows = parseSitEorFile(wb)
+      setSitPane('create')
+      setSitRows(rows)
+      setSitFileName(file.name)
+      setSitSearch('')
+      message.success(`Đọc được ${rows.length} dòng EOR SIT`)
+    } catch (e) {
+      message.error(e.response?.data?.message || e.message || 'Lỗi đọc file EOR SIT')
+    } finally {
+      setSitUploading(false)
+    }
+    return false
+  }
+
+  const getSitHistoryRecord = async (id) => {
+    const res = await api.get(`/sanluong-ht/eor-history/${id}`)
+    return { ...res.data, rows: normalizeSitHistoryRows(res.data.rows) }
+  }
+
+  const exportSitCang = async () => {
+    if (!filteredSitRows.length) {
+      message.warning(sitRows.length ? 'Không tìm thấy CONT phù hợp' : 'Chưa có dữ liệu EOR SIT')
+      return
+    }
+    try {
+      await api.post('/sanluong-ht/eor-history', {
+        tabId: activeTab?._id || '',
+        name: `EOR ${dayjs().format('DD.MM.YYYY HH.mm')}`,
+        sourceFile: sitFileName || '',
+        estimateDate: filteredSitRows[0]?.estimateDate || '',
+        rows: filteredSitRows,
+      })
+      XLSXStyle.writeFile(buildSitWorkbook(filteredSitRows), `EOR ${dayjs().format('DD.MM.YYYY')}.xlsx`)
+      message.success(`Xuất EOR SIT thành công (${filteredSitRows.length} dòng)`)
+      loadSitHistory()
+    } catch (e) {
+      message.error(e.response?.data?.message || 'Lưu lịch sử EOR thất bại')
+    }
+  }
+
+  const openSitHistoryView = async (record) => {
+    try {
+      setSitViewHistory(await getSitHistoryRecord(record._id))
+      setSitViewOpen(true)
+    } catch (e) {
+      message.error(e.response?.data?.message || 'Lỗi mở chi tiết EOR')
+    }
+  }
+
+  const loadSitHistoryRows = async (record) => {
+    try {
+      const full = await getSitHistoryRecord(record._id)
+      setSitRows(full.rows || [])
+      setSitFileName(full.sourceFile || full.name || '')
+      setSitSearch('')
+      setSitPane('create')
+      setSitViewOpen(false)
+      message.success(`Đã nạp ${(full.rows || []).length} dòng từ "${full.name}"`)
+    } catch (e) {
+      message.error(e.response?.data?.message || 'Lỗi nạp dữ liệu EOR')
+    }
+  }
+
+  const openSitHistoryEdit = async (record) => {
+    try {
+      const full = await getSitHistoryRecord(record._id)
+      setSitEditingHistory(full)
+      setSitEditingRows(full.rows || [])
+      sitHistoryForm.setFieldsValue({
+        name: full.name || '',
+        sourceFile: full.sourceFile || '',
+        estimateDate: full.estimateDate || '',
+      })
+      setSitEditOpen(true)
+    } catch (e) {
+      message.error(e.response?.data?.message || 'Lỗi mở sửa EOR')
+    }
+  }
+
+  const updateSitEditingRow = (key, field, value) => {
+    setSitEditingRows(prev => prev.map(r => (String(r._key) === String(key) ? { ...r, [field]: value } : r)))
+  }
+
+  const saveSitHistoryEdit = async () => {
+    if (!sitEditingHistory) return
+    try {
+      const values = await sitHistoryForm.validateFields()
+      setSitHistorySaving(true)
+      await api.put(`/sanluong-ht/eor-history/${sitEditingHistory._id}`, {
+        ...values,
+        rows: sitEditingRows,
+      })
+      setSitEditOpen(false)
+      message.success('Cập nhật lịch sử EOR thành công')
+      loadSitHistory()
+    } catch (e) {
+      message.error(e.response?.data?.message || 'Lỗi cập nhật lịch sử EOR')
+    } finally {
+      setSitHistorySaving(false)
+    }
+  }
+
+  const deleteSitHistory = async (record) => {
+    try {
+      await api.delete(`/sanluong-ht/eor-history/${record._id}`)
+      message.success('Đã xóa lịch sử EOR')
+      loadSitHistory()
+    } catch (e) {
+      message.error(e.response?.data?.message || 'Lỗi xóa lịch sử EOR')
+    }
+  }
+
   const exportExcel = () => {
     const rows = selectedItems.length > 0 ? selectedItems : visibleItems
     if (!rows.length) {
       message.warning('Chưa có dữ liệu để xuất')
       return
     }
-    const header = ['STT', ...EXPORT_COLUMNS.map(c => c.file), '']
-    const body = rows.map((i, idx) => [idx + 1, ...exportRowValues(i), ''])
+    const cols = activeExportColumns
+    const header = ['STT', ...cols.map(c => c.file)]
+    const body = rows.map((i, idx) => [idx + 1, ...exportRowValues(i, cols)])
     const aoa = [
-      ['BÁO CÁO WHL 2026', '', '', '', '', '', '', '', '', '', ''],
+      [activeKind === 'reefer' ? 'THEO DÕI PAP RF' : 'BAO CAO WHL 2026', ...Array(Math.max(0, cols.length - 1)).fill('')],
       header,
       ...body,
     ]
     const ws = XLSX.utils.aoa_to_sheet(aoa)
-    ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 9 } }]
-    ws['!cols'] = [
-      { wch: 6 }, { wch: 16 }, { wch: 12 }, { wch: 12 },
-      { wch: 8 }, { wch: 14 }, { wch: 12 }, { wch: 36 }, { wch: 14 }, { wch: 60 }, { wch: 4 },
-    ]
+    ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: Math.max(1, cols.length - 1) } }]
+    ws['!cols'] = header.map((h, idx) => ({ wch: idx === 0 ? 6 : (String(h).length > 12 ? 22 : 14) }))
     const wb = XLSX.utils.book_new()
-    XLSX.utils.book_append_sheet(wb, ws, 'Sheet1')
-    XLSX.writeFile(wb, `TONG WHL 2026 ${dayjs().format('DD.MM.YYYY')}.xlsx`)
+    XLSX.utils.book_append_sheet(wb, ws, activeKind === 'reefer' ? 'TONG' : 'Sheet1')
+    const name = activeKind === 'reefer' ? 'THEO DOI PAP RF' : 'TONG WHL 2026'
+    XLSX.writeFile(wb, `${name} ${dayjs().format('DD.MM.YYYY')}.xlsx`)
     message.success(`Xuất Excel thành công (${rows.length} dòng)`)
   }
 
   const renderTable = (data, emptyText, opts = {}) => (
     <Table
       rowKey="_id"
-      columns={tableColumns(openEdit, handleDelete, { showAgeChip: true, ...opts })}
+      columns={tableColumns(openEdit, handleDelete, { showAgeChip: true, kind: activeKind, ...opts })}
       dataSource={data}
       loading={loading}
       size="small"
       bordered
-      scroll={{ x: 1680 }}
+      scroll={{ x: activeKind === 'reefer' ? 1900 : 1680 }}
       rowSelection={{
         selectedRowKeys,
         onChange: setSelectedRowKeys,
@@ -1608,14 +2086,15 @@ function SanLuongHT() {
                 <span style={{ color: isActive ? 'rgba(255,255,255,0.9)' : '#8c8c8c', fontSize: 12, fontWeight: isActive ? 600 : undefined }}>
                   ({tabCounts[String(tab._id)] || 0})
                 </span>
-                {!tab.isDefault && (
-                  <Tooltip title="Đổi tên tab">
-                    <EditOutlined
-                      style={{ fontSize: 12, color: isActive ? '#fff' : '#8c8c8c' }}
-                      onClick={e => { e.stopPropagation(); openRenameTab(tab) }}
-                    />
-                  </Tooltip>
+                {tab.enableSitCang && (
+                  <Tag color="orange" style={{ marginInlineEnd: 0 }}>SIT</Tag>
                 )}
+                <Tooltip title={tab.isDefault ? 'Cài đặt tab' : 'Đổi tên / cài đặt tab'}>
+                  <EditOutlined
+                    style={{ fontSize: 12, color: isActive ? '#fff' : '#8c8c8c' }}
+                    onClick={e => { e.stopPropagation(); openRenameTab(tab) }}
+                  />
+                </Tooltip>
               </Space>
             ),
           })})}
@@ -1728,6 +2207,15 @@ function SanLuongHT() {
               >
                 Xuất Excel{selectedRowKeys.length > 0 ? ` (${selectedRowKeys.length})` : ''}
               </Button>
+              {activeTab?.enableSitCang && (
+                <Button
+                  icon={<FileExcelOutlined />}
+                  onClick={openSitCang}
+                  style={{ background: '#fa8c16', borderColor: '#fa8c16', color: '#fff' }}
+                >
+                  Tạo SL SIT Cảng
+                </Button>
+              )}
             </Space>
             <div className="mt-2 flex flex-wrap gap-2 items-center">
               <Tag color="cyan">Tổng: {tabItems.length}</Tag>
@@ -1853,11 +2341,11 @@ function SanLuongHT() {
             message="Switch tắt: giữ nguyên ngày hiện có. Switch bật: cập nhật ngày cho tất cả dòng đã chọn (để trống = xóa ngày)."
           />
           <Row gutter={12}>
-            {BULK_DATE_FIELDS.map(f => {
+            {activeBulkDateFields.map(f => {
               const info = bulkInfo[f.key] || {}
               const enabled = !info.hasData || !!bulkSwitches[f.key]
               return (
-                <Col span={8} key={f.key}>
+                <Col span={activeBulkDateFields.length > 3 ? 6 : 8} key={f.key}>
                   <Form.Item
                     name={f.key}
                     label={
@@ -2319,7 +2807,7 @@ function SanLuongHT() {
       <Modal
         title={
           editingTab
-            ? `Đổi tên tab "${editingTab.name}"`
+            ? `Cài đặt tab "${editingTab.name}"`
             : (tabStep === 1 ? 'Xem trước form sản lượng' : 'Tạo tab sản lượng')
         }
         open={tabModalOpen}
@@ -2346,7 +2834,7 @@ function SanLuongHT() {
             label="Tên tab"
             rules={[{ required: true, whitespace: true, message: 'Nhập tên tab' }]}
           >
-            <Input placeholder="VD: SL KHÔ - CẢNG" maxLength={60} />
+            <Input placeholder="VD: SL KHÔ - CẢNG" maxLength={60} disabled={!!editingTab?.isDefault} />
           </Form.Item>
           <Form.Item name="kind" label="Loại sản lượng" rules={[{ required: true }]}>
             <Select
@@ -2358,11 +2846,14 @@ function SanLuongHT() {
               ]}
             />
           </Form.Item>
+          <Form.Item name="enableSitCang" label="Chức năng" valuePropName="checked">
+            <Checkbox>Bật tạo SL SIT Cảng</Checkbox>
+          </Form.Item>
           {editingTab && (
             <Alert
               type="info"
               showIcon
-              message="Chỉ đổi tên. Loại sản lượng được giữ nguyên để không ảnh hưởng dữ liệu."
+              message="Có thể bật/tắt tạo SL SIT Cảng. Loại sản lượng được giữ nguyên để không ảnh hưởng dữ liệu."
             />
           )}
         </Form>
@@ -2426,6 +2917,263 @@ function SanLuongHT() {
       </Modal>
 
       <Modal
+        rootClassName="sit-fullscreen-root"
+        className="sit-fullscreen-modal"
+        title={<Space><FileExcelOutlined style={{ color: '#fa8c16' }} /><span>Tạo SL SIT Cảng</span><Tag color="orange">Fullscreen</Tag></Space>}
+        open={sitOpen}
+        onOk={sitPane === 'create' ? exportSitCang : () => setSitPane('create')}
+        onCancel={() => setSitOpen(false)}
+        okText={sitPane === 'create' ? 'Xuất Excel' : 'Về tạo EOR'}
+        cancelText="Đóng"
+        okButtonProps={{ icon: <ExportOutlined />, disabled: sitPane === 'create' && !filteredSitRows.length }}
+        width="100vw"
+        style={{ top: 0 }}
+        styles={{ body: { height: 'calc(100vh - 118px)', overflow: 'auto', padding: 16 } }}
+        destroyOnHidden
+      >
+        <style>{`
+          .sit-fullscreen-root .ant-modal-wrap {
+            padding: 0 !important;
+          }
+          .sit-fullscreen-root .ant-modal {
+            top: 0 !important;
+            left: 0 !important;
+            width: 100vw !important;
+            max-width: 100vw !important;
+            height: 100vh !important;
+            margin: 0 !important;
+            padding-bottom: 0 !important;
+          }
+          .sit-fullscreen-root .ant-modal-content {
+            height: 100vh !important;
+            border-radius: 0 !important;
+            display: flex;
+            flex-direction: column;
+          }
+          .sit-fullscreen-root .ant-modal-header,
+          .sit-fullscreen-root .ant-modal-footer {
+            flex: none;
+            margin: 0 !important;
+          }
+          .sit-fullscreen-root .ant-modal-body {
+            flex: 1;
+          }
+          .sit-fullscreen-root .ant-tabs,
+          .sit-fullscreen-root .ant-tabs-content,
+          .sit-fullscreen-root .ant-tabs-tabpane {
+            height: 100%;
+          }
+        `}</style>
+        <Tabs
+          activeKey={sitPane}
+          onChange={setSitPane}
+          tabBarStyle={{ marginBottom: 12 }}
+          items={[
+            {
+              key: 'create',
+              label: <Space size={6}><FileExcelOutlined /><span>Tạo EOR</span></Space>,
+              children: (
+                <Space direction="vertical" size="middle" className="w-full">
+                  <Alert
+                    type="info"
+                    showIcon
+                    message="Upload file EOR_15122026 để chuyển sang format EOR 10102026."
+                    description="ESTIMATE NO. = RP741 + YYMMDD (DATE OF EST) + SEQ container; ESTIMATE_DATE = DATE OF EST theo format YYYYMMDD + 11. Dùng ô tìm kiếm để lọc CONT; nút Xuất Excel sẽ xuất các dòng đang hiển thị và lưu vào lịch sử."
+                  />
+                  <Space wrap>
+                    <Upload beforeUpload={handleSitUpload} showUploadList={false} accept=".xls,.xlsx">
+                      <Button icon={<UploadOutlined />} loading={sitUploading}>Chọn file EOR</Button>
+                    </Upload>
+                    {sitFileName && <Tag color="cyan">{sitFileName}</Tag>}
+                    <Input
+                      allowClear
+                      prefix={<SearchOutlined />}
+                      placeholder="Tìm số CONT / ESTIMATE NO."
+                      value={sitSearch}
+                      onChange={e => setSitSearch(e.target.value)}
+                      style={{ width: 280 }}
+                    />
+                    <Tag color="cyan">Tìm thấy: {filteredSitRows.length}/{sitRows.length}</Tag>
+                    <Tag color="orange">RP741 mặc định</Tag>
+                    <Tag color="blue">ESTIMATE_DATE + 11 mặc định</Tag>
+                  </Space>
+                  <Table
+                    rowKey="_key"
+                    size="small"
+                    bordered
+                    pagination={{ pageSize: 20, showSizeChanger: true, pageSizeOptions: [20, 50, 100] }}
+                    scroll={{ x: 1500 }}
+                    dataSource={filteredSitRows}
+                    locale={{ emptyText: sitRows.length ? 'Không tìm thấy CONT phù hợp' : 'Chưa có dữ liệu. Hãy chọn file EOR.' }}
+                    columns={SIT_PREVIEW_COLUMNS}
+                  />
+                </Space>
+              ),
+            },
+            {
+              key: 'history',
+              label: <Space size={6}><HistoryOutlined /><span>Lịch sử tạo EOR</span><Tag color="blue">{sitHistory.length}</Tag></Space>,
+              children: (
+                <Space direction="vertical" size="middle" className="w-full">
+                  <Alert
+                    type="info"
+                    showIcon
+                    message="Lịch sử lưu lại mỗi lần xuất EOR theo tab sản lượng hiện tại."
+                    description="Xem chi tiết, nạp lại dữ liệu, sửa nội dung hoặc xóa bản ghi."
+                  />
+                  <Space wrap>
+                    <Button icon={<HistoryOutlined />} onClick={loadSitHistory} loading={sitHistoryLoading}>
+                      Tải lại
+                    </Button>
+                    <Button type="primary" onClick={() => setSitPane('create')}>
+                      Tạo EOR mới
+                    </Button>
+                  </Space>
+                  <Table
+                    rowKey="_id"
+                    size="small"
+                    bordered
+                    loading={sitHistoryLoading}
+                    pagination={{ pageSize: 20, showSizeChanger: true }}
+                    dataSource={sitHistory}
+                    scroll={{ x: 1100 }}
+                    locale={{ emptyText: 'Chưa có lịch sử tạo EOR' }}
+                    columns={[
+                      { title: 'TÊN EOR', dataIndex: 'name', key: 'name', width: 220, ellipsis: true },
+                      { title: 'FILE NGUỒN', dataIndex: 'sourceFile', key: 'sourceFile', width: 220, ellipsis: true, render: v => v || '-' },
+                      { title: 'ESTIMATE_DATE', dataIndex: 'estimateDate', key: 'estimateDate', width: 150 },
+                      { title: 'SỐ DÒNG', dataIndex: 'rowCount', key: 'rowCount', width: 100, align: 'center' },
+                      { title: 'NGÀY TẠO', dataIndex: 'createdAt', key: 'createdAt', width: 170, render: v => (v ? dayjs(v).format('DD/MM/YYYY HH:mm') : '') },
+                      {
+                        title: 'HÀNH ĐỘNG',
+                        key: 'action',
+                        width: 220,
+                        fixed: 'right',
+                        render: (_, record) => (
+                          <Space size={4}>
+                            <Tooltip title="Xem chi tiết">
+                              <Button size="small" icon={<EyeOutlined />} onClick={() => openSitHistoryView(record)} />
+                            </Tooltip>
+                            <Tooltip title="Nạp vào phiếu tạo EOR">
+                              <Button size="small" icon={<CopyOutlined />} onClick={() => loadSitHistoryRows(record)} />
+                            </Tooltip>
+                            <Tooltip title="Sửa">
+                              <Button size="small" icon={<EditOutlined />} onClick={() => openSitHistoryEdit(record)} />
+                            </Tooltip>
+                            <Popconfirm
+                              title="Xóa bản ghi EOR này?"
+                              okText="Xóa"
+                              cancelText="Hủy"
+                              onConfirm={() => deleteSitHistory(record)}
+                            >
+                              <Button size="small" danger icon={<DeleteOutlined />} />
+                            </Popconfirm>
+                          </Space>
+                        ),
+                      },
+                    ]}
+                  />
+                </Space>
+              ),
+            },
+          ]}
+        />
+      </Modal>
+
+      <Modal
+        title={<Space><EyeOutlined /><span>Chi tiết EOR: {sitViewHistory?.name || ''}</span></Space>}
+        open={sitViewOpen}
+        onCancel={() => setSitViewOpen(false)}
+        onOk={() => {
+          if (!sitViewHistory) return
+          XLSXStyle.writeFile(
+            buildSitWorkbook(sitViewHistory.rows || []),
+            `${String(sitViewHistory.name || 'EOR').replace(/[\\/:*?"<>|]/g, '_')}.xlsx`
+          )
+        }}
+        okText="Xuất Excel bản này"
+        cancelText="Đóng"
+        okButtonProps={{ icon: <ExportOutlined /> }}
+        width={1400}
+        style={{ top: 20 }}
+        destroyOnHidden
+      >
+        <Alert
+          className="mb-3"
+          type="info"
+          showIcon
+          message={`File nguồn: ${sitViewHistory?.sourceFile || '-'} | ESTIMATE_DATE: ${sitViewHistory?.estimateDate || '-'} | ${(sitViewHistory?.rows || []).length} dòng`}
+        />
+        <Table
+          rowKey="_key"
+          size="small"
+          bordered
+          pagination={{ pageSize: 20, showSizeChanger: true }}
+          scroll={{ x: 1500, y: 520 }}
+          dataSource={sitViewHistory?.rows || []}
+          columns={SIT_PREVIEW_COLUMNS}
+        />
+      </Modal>
+
+      <Modal
+        title={<Space><EditOutlined /><span>Sửa lịch sử EOR: {sitEditingHistory?.name || ''}</span></Space>}
+        open={sitEditOpen}
+        onOk={saveSitHistoryEdit}
+        onCancel={() => setSitEditOpen(false)}
+        okText="Lưu thay đổi"
+        cancelText="Hủy"
+        confirmLoading={sitHistorySaving}
+        okButtonProps={{ icon: <SaveOutlined /> }}
+        width={1400}
+        style={{ top: 20 }}
+        destroyOnHidden
+      >
+        <Form form={sitHistoryForm} layout="vertical">
+          <Row gutter={12}>
+            <Col span={10}>
+              <Form.Item name="name" label="Tên EOR" rules={[{ required: true, message: 'Nhập tên EOR' }]}>
+                <Input />
+              </Form.Item>
+            </Col>
+            <Col span={8}>
+              <Form.Item name="sourceFile" label="File nguồn">
+                <Input />
+              </Form.Item>
+            </Col>
+            <Col span={6}>
+              <Form.Item name="estimateDate" label="ESTIMATE_DATE">
+                <Input placeholder="VD: 2026121511" />
+              </Form.Item>
+            </Col>
+          </Row>
+        </Form>
+        <Alert
+          className="mb-3"
+          type="info"
+          showIcon
+          message="Có thể sửa trực tiếp từng ô dữ liệu bên dưới. HOUR luôn xuất ra 1 khi xuống Excel."
+        />
+        <Table
+          rowKey="_key"
+          size="small"
+          bordered
+          pagination={false}
+          scroll={{ x: 1800, y: 480 }}
+          dataSource={sitEditingRows}
+          columns={SIT_PREVIEW_COLUMNS.map(col => ({
+            ...col,
+            render: (_, record) => (
+              <Input
+                size="small"
+                value={record[col.dataIndex] ?? ''}
+                onChange={e => updateSitEditingRow(record._key, col.dataIndex, e.target.value)}
+              />
+            ),
+          }))}
+        />
+      </Modal>
+
+      <Modal
         title={editing ? 'Sửa container' : 'Thêm container'}
         open={modalOpen}
         onOk={handleSave}
@@ -2462,45 +3210,93 @@ function SanLuongHT() {
               </Form.Item>
             </Col>
             <Col span={6}>
-              <Form.Item name="nComplete" label="N - COMPLETE">
-                <DatePicker format="DD/MM/YYYY" style={{ width: '100%' }} allowClear />
-              </Form.Item>
-            </Col>
-            <Col span={6}>
               <Form.Item name="nSc" label="N - SC">
                 <DatePicker format="DD/MM/YYYY" style={{ width: '100%' }} allowClear />
               </Form.Item>
             </Col>
+            {(editing ? (editing.kind === 'reefer') : (activeKind === 'reefer')) ? (
+              <Col span={6}>
+                <Form.Item name="nVs" label="N - VS">
+                  <DatePicker format="DD/MM/YYYY" style={{ width: '100%' }} allowClear />
+                </Form.Item>
+              </Col>
+            ) : (
+              <Col span={6}>
+                <Form.Item name="nComplete" label="N - COMPLETE">
+                  <DatePicker format="DD/MM/YYYY" style={{ width: '100%' }} allowClear />
+                </Form.Item>
+              </Col>
+            )}
           </Row>
-          <Form.Item name="remark" label="LOẠI" initialValue={DEFAULT_REMARK}>
-            <Select options={REMARK_SELECT_OPTIONS} placeholder="Chọn LOẠI" />
-          </Form.Item>
-          <Row gutter={12}>
-            <Col span={12}>
-              <Form.Item name="tienApr" label="TIEN - APR">
-                <Input placeholder="VD: 1.250.000" />
+          {(editing ? (editing.kind === 'reefer') : (activeKind === 'reefer')) ? (
+            <Row gutter={12}>
+              <Col span={6}>
+                <Form.Item name="nPti" label="N - PTI">
+                  <DatePicker format="DD/MM/YYYY" style={{ width: '100%' }} allowClear />
+                </Form.Item>
+              </Col>
+              <Col span={6}>
+                <Form.Item name="nGuiHinh" label="N - GỬI HÌNH">
+                  <Input placeholder="VD: R" />
+                </Form.Item>
+              </Col>
+              <Col span={6}>
+                <Form.Item name="tienApr" label="TIEN - APR">
+                  <Input placeholder="VD: 6.375" />
+                </Form.Item>
+              </Col>
+              <Col span={6}>
+                <Form.Item name="tienHt" label="TIEN - HT">
+                  <Input placeholder="VD: 6.38" />
+                </Form.Item>
+              </Col>
+            </Row>
+          ) : (
+            <>
+              <Form.Item name="remark" label="LOẠI" initialValue={DEFAULT_REMARK}>
+                <Select options={REMARK_SELECT_OPTIONS} placeholder="Chọn LOẠI" />
               </Form.Item>
-            </Col>
-            <Col span={12}>
-              <Form.Item name="tienHt" label="TIEN - HT">
-                <Input placeholder="VD: 1.000.000" />
+              <Row gutter={12}>
+                <Col span={12}>
+                  <Form.Item name="tienApr" label="TIEN - APR">
+                    <Input placeholder="VD: 1.250.000" />
+                  </Form.Item>
+                </Col>
+                <Col span={12}>
+                  <Form.Item name="tienHt" label="TIEN - HT">
+                    <Input placeholder="VD: 1.000.000" />
+                  </Form.Item>
+                </Col>
+              </Row>
+            </>
+          )}
+          {(editing ? (editing.kind === 'reefer') : (activeKind === 'reefer')) ? (
+            <>
+              <Form.Item name="chiTietApp" label="CHI TIẾT APP">
+                <Input.TextArea autoSize={{ minRows: 2, maxRows: 5 }} placeholder="Chi tiết APP..." />
               </Form.Item>
-            </Col>
-          </Row>
-          <Form.Item name="chiTietSc" label="CHI TIẾT SC">
-            <Input.TextArea autoSize={{ minRows: 2, maxRows: 5 }} placeholder="Chi tiết SC (lấy từ kết quả chuyển EST)" />
-          </Form.Item>
-          <Form.Item name="chiTietBg" label="CHI TIẾT BG">
-            <Input.TextArea autoSize={{ minRows: 2, maxRows: 5 }} placeholder="Nhập chi tiết báo giá..." />
-          </Form.Item>
-          <Button
-            icon={<CheckSquareOutlined />}
-            onClick={openEditItFromBg}
-            disabled={!editing}
-            block
-          >
-            Chọn IT từ CHI TIẾT BG → cập nhật CHI TIẾT SC
-          </Button>
+              <Form.Item name="chiTietBg" label="CHI TIẾT BG">
+                <Input.TextArea autoSize={{ minRows: 2, maxRows: 5 }} placeholder="Nhập chi tiết báo giá..." />
+              </Form.Item>
+            </>
+          ) : (
+            <>
+              <Form.Item name="chiTietSc" label="CHI TIẾT SC">
+                <Input.TextArea autoSize={{ minRows: 2, maxRows: 5 }} placeholder="Chi tiết SC (lấy từ kết quả chuyển EST)" />
+              </Form.Item>
+              <Form.Item name="chiTietBg" label="CHI TIẾT BG">
+                <Input.TextArea autoSize={{ minRows: 2, maxRows: 5 }} placeholder="Nhập chi tiết báo giá..." />
+              </Form.Item>
+              <Button
+                icon={<CheckSquareOutlined />}
+                onClick={openEditItFromBg}
+                disabled={!editing}
+                block
+              >
+                Chọn IT từ CHI TIẾT BG → cập nhật CHI TIẾT SC
+              </Button>
+            </>
+          )}
         </Form>
       </Modal>
 

@@ -11,6 +11,10 @@ const sanLuongTabSchema = new mongoose.Schema({
     enum: ['dry', 'reefer'],
     default: 'dry',
   },
+  enableSitCang: {
+    type: Boolean,
+    default: false,
+  },
   order: {
     type: Number,
     default: 0,
