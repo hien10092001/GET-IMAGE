@@ -5,6 +5,7 @@ import { FolderOpenOutlined, FileExcelOutlined, CopyOutlined, SearchOutlined, Co
 import ProtectedPages from './components/ProtectedPages'
 import Login from './pages/Login'
 import { scopeForTab, loadSessions, activateSession, clearSession, requiredUsername, allowedUsernames, scopeLabel } from './services/sectionAuth'
+import api from './services/api'
 import './App.css'
 
 const EstTranslator = lazy(() => import('./pages/EstTranslator'))
@@ -80,6 +81,39 @@ function App() {
     localStorage.removeItem('activeScope')
     if (activeScope) setSessions(prev => ({ ...prev, [activeScope]: null }))
     setActiveTab('excel')
+  }
+
+  const handleBackup = async () => {
+    const hide = message.loading('Đang tạo bản backup...', 0)
+    try {
+      const res = await api.get('/backup/download', { responseType: 'blob' })
+      const cd = res.headers?.['content-disposition'] || res.headers?.get?.('content-disposition') || ''
+      const match = /filename="?([^";]+)"?/i.exec(cd)
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
+      const filename = match?.[1] || `backup-get-image-${stamp}.json`
+      const url = window.URL.createObjectURL(new Blob([res.data], { type: 'application/json' }))
+      const a = document.createElement('a')
+      a.href = url
+      a.download = filename
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      window.URL.revokeObjectURL(url)
+      message.success('Đã tải file backup')
+    } catch (err) {
+      const blob = err?.response?.data
+      let msg = err?.response?.data?.message || err.message || 'Backup thất bại'
+      if (blob instanceof Blob) {
+        try {
+          const text = await blob.text()
+          const json = JSON.parse(text)
+          if (json?.message) msg = json.message
+        } catch {}
+      }
+      message.error(msg)
+    } finally {
+      hide()
+    }
   }
 
   const switchTab = (key) => {
@@ -203,6 +237,16 @@ function App() {
               <Button type="primary" size="small" onClick={() => switchTab('containers')} className="w-full">
                 {collapsed ? <UserOutlined /> : 'Đăng nhập'}
               </Button>
+            )}
+            {user?.role === 'Admin' && (
+              <Button
+                type="text"
+                icon={<DownloadOutlined />}
+                onClick={handleBackup}
+                size="small"
+                className="shrink-0"
+                title="Backup dữ liệu"
+              />
             )}
             {user && <Button type="text" icon={<LogoutOutlined />} onClick={handleLogout} size="small" className="shrink-0" />}
           </div>

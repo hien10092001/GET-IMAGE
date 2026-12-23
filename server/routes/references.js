@@ -1,33 +1,27 @@
-import { Router } from 'express'
-import Reference from '../models/Reference.js'
-import { authMiddleware } from '../middleware/auth.js'
+﻿import { Router } from "express";
+import { assertSupabase } from "../supabase.js";
+import { authMiddleware } from "../middleware/auth.js";
 
-const router = Router()
+const router = Router();
 
-router.get('/:scope/:type', async (req, res) => {
+router.get("/:scope/:type", async (req, res) => {
   try {
-    const doc = await Reference.findOne({
-      scope: req.params.scope,
-      type: req.params.type,
-    })
-    res.json({ items: doc?.items || [] })
-  } catch (e) {
-    res.status(500).json({ message: e.message })
-  }
-})
+    const sb = assertSupabase();
+    const { data } = await sb.from("references_data").select("*").eq("scope", req.params.scope).eq("type", req.params.type).maybeSingle();
+    res.json({ items: data?.items || [] });
+  } catch (e) { res.status(500).json({ message: e.message }); }
+});
 
-router.put('/:scope/:type', authMiddleware, async (req, res) => {
+router.put("/:scope/:type", authMiddleware, async (req, res) => {
   try {
-    const items = Array.isArray(req.body?.items) ? req.body.items : []
-    const doc = await Reference.findOneAndUpdate(
-      { scope: req.params.scope, type: req.params.type },
-      { $set: { items } },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
-    )
-    res.json({ items: doc.items })
-  } catch (e) {
-    res.status(500).json({ message: e.message })
-  }
-})
+    const items = Array.isArray(req.body?.items) ? req.body.items : [];
+    const sb = assertSupabase();
+    const { data, error } = await sb.from("references_data").upsert({
+      scope: req.params.scope, type: req.params.type, items
+    }, { onConflict: "scope,type" }).select().single();
+    if (error) throw error;
+    res.json({ items: data.items || [] });
+  } catch (e) { res.status(500).json({ message: e.message }); }
+});
 
-export default router
+export default router;

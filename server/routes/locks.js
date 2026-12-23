@@ -1,318 +1,246 @@
-import { Router } from 'express'
-import ProductionLock from '../models/ProductionLock.js'
-import Container from '../models/Container.js'
-import Depot from '../models/Depot.js'
-import ShippingList from '../models/ShippingList.js'
-import Classification from '../models/Classification.js'
-import { authMiddleware, roleMiddleware } from '../middleware/auth.js'
+﻿import { Router } from "express";
+import { assertSupabase } from "../supabase.js";
+import { authMiddleware, roleMiddleware } from "../middleware/auth.js";
 
+const router = Router();
+router.use(authMiddleware, roleMiddleware("Admin"));
 
 function appendDate(current, newDate) {
-  if (!current) return newDate
-  const dates = current.split(', ').map(d => d.trim())
-  if (dates.includes(newDate)) return current
-  return current + ', ' + newDate
+  if (!current) return newDate;
+  const dates = String(current).split(", ").map((d) => d.trim()).filter(Boolean);
+  if (dates.includes(newDate)) return String(current);
+  return String(current) + ", " + newDate;
 }
-
 function normalizeText(str) {
-  return ' ' + str.toUpperCase().trim().replace(/[.,;:!?()\/\\\-_]+/g, ' ').replace(/\s+/g, ' ') + ' '
+  return " " + String(str || "").toUpperCase().trim().replace(/[.,;:!?()\/\\\-_]+/g, " ").replace(/\s+/g, " ") + " ";
 }
-
 function getKeywordMatch(remark, keys) {
-  if (!keys.length) return false
-  const normalized = normalizeText(remark)
-  return keys.some(k => {
-    const kw = k.toUpperCase().trim()
-    if (!kw) return false
-    return normalized.includes(normalizeText(kw))
-  })
+  if (!keys.length) return false;
+  const normalized = normalizeText(remark);
+  return keys.some((k) => {
+    const kw = String(k).toUpperCase().trim();
+    if (!kw) return false;
+    return normalized.includes(normalizeText(kw));
+  });
 }
 
 async function updateShippingListFromLock(items, lockDate) {
-  const cls = await Classification.findOne({ key: 'main' })
-  const dscKeys = cls?.dsc || []
-  const xuLiKeys = cls?.xuLi || []
-  const vsKeys = cls?.vs || []
+  const sb = assertSupabase();
+  const { data: cls } = await sb.from("classifications").select("*").eq("key", "main").maybeSingle();
+  const dscKeys = cls?.dsc || [];
+  const xuLiKeys = cls?.xu_li || [];
+  const vsKeys = cls?.vs || [];
   for (const item of items) {
-    const cn = item.containerNo
-    const remark = item.remark || ''
-    const lists = await ShippingList.find({ 'items.containerNo': cn })
-    for (const list of lists) {
-      const listItem = list.items.find(i => i.containerNo === cn)
-      if (!listItem) continue
-      if (item.remark && item.remark !== listItem.remark) {
-        listItem.remark = item.remark
-      }
-      if (item.year) listItem.year = item.year
-      if (getKeywordMatch(remark, vsKeys)) {
-        listItem.vsDvs = appendDate(listItem.vsDvs, lockDate)
-      }
-      if (getKeywordMatch(remark, xuLiKeys)) {
-        listItem.xuLiLai = appendDate(listItem.xuLiLai, lockDate)
-      }
+    const cn = item.containerNo;
+    const remark = item.remark || "";
+    // find lists containing this container
+    const { data: lists } = await sb.from("shipping_lists").select("*");
+    for (const list of (lists || [])) {
+      const itemsArr = Array.isArray(list.items) ? [...list.items] : [];
+      const idx = itemsArr.findIndex((i) => i.containerNo === cn);
+      if (idx < 0) continue;
+      const listItem = { ...itemsArr[idx] };
+      let changed = false;
+      if (item.remark && item.remark !== listItem.remark) { listItem.remark = item.remark; changed = true; }
+      if (item.year) { listItem.year = item.year; changed = true; }
+      if (getKeywordMatch(remark, vsKeys)) { listItem.vsDvs = appendDate(listItem.vsDvs, lockDate); changed = true; }
+      if (getKeywordMatch(remark, xuLiKeys)) { listItem.xuLiLai = appendDate(listItem.xuLiLai, lockDate); changed = true; }
       if (getKeywordMatch(remark, dscKeys)) {
-        listItem.dsc = appendDate(listItem.dsc, lockDate)
-        listItem.choHtxnDvs = appendDate(listItem.choHtxnDvs, lockDate)
-        listItem.sc = appendDate(listItem.sc, lockDate)
+        listItem.dsc = appendDate(listItem.dsc, lockDate);
+        listItem.choHtxnDvs = appendDate(listItem.choHtxnDvs, lockDate);
+        listItem.sc = appendDate(listItem.sc, lockDate);
+        changed = true;
       }
-      await list.save()
+      if (changed) { itemsArr[idx] = listItem; await sb.from("shipping_lists").update({ items: itemsArr }).eq("id", list.id); }
     }
   }
 }
 
-const router = Router()
-
-router.use(authMiddleware, roleMiddleware('Admin'))
-
-// GET /api/locks — list all locks, with optional filters
-router.get('/', authMiddleware, async (req, res) => {
-  try {
-    const { date, dateFrom, dateTo, shift, search, shippingLine, size, year, location, type } = req.query
-    const query = {}
-    if (date) {
-      query.date = date
-    } else if (dateFrom || dateTo) {
-      query.date = {}
-      if (dateFrom) query.date.$gte = dateFrom
-      if (dateTo) query.date.$lte = dateTo
-    }
-    if (shift) query.shift = shift
-    if (type) query.type = type
-    if (search) query['items.containerNo'] = { $regex: search, $options: 'i' }
-    if (shippingLine) query['items.shippingLine'] = { $regex: shippingLine, $options: 'i' }
-    if (size) query['items.size'] = { $regex: size, $options: 'i' }
-    if (year) query['items.year'] = { $regex: year, $options: 'i' }
-    if (location) query['items.location'] = { $regex: location, $options: 'i' }
-    const locks = await ProductionLock.find(query).sort({ date: -1, shift: -1 })
-    res.json(locks)
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
+const mapLock = (r) => r && ({ _id: r.id, id: r.id, date: r.date, shift: r.shift, type: r.type, items: r.items || [], createdBy: r.created_by, createdAt: r.created_at, updatedAt: r.updated_at });
 
 function mergeItems(existing, incoming) {
-  const map = new Map()
-  existing.forEach(item => map.set(item.containerNo, item))
-  incoming.forEach(item => {
-    if (!map.has(item.containerNo)) {
-      map.set(item.containerNo, item)
-    }
-  })
-  return [...map.values()]
+  const map = new Map();
+  (existing || []).forEach((item) => map.set(item.containerNo, item));
+  (incoming || []).forEach((item) => { if (!map.has(item.containerNo)) map.set(item.containerNo, item); });
+  return [...map.values()];
 }
 
-// POST /api/locks — create or update a lock (upsert by date+shift)
-router.post('/', authMiddleware, async (req, res) => {
+router.get("/", authMiddleware, async (req, res) => {
   try {
-    const { date, shift, items, containerIds, depotIds, type } = req.body
-    if (!date || !shift) {
-      return res.status(400).json({ message: 'Thiếu ngày hoặc ca' })
+    const { date, dateFrom, dateTo, shift, search, shippingLine, size, year, location, type } = req.query;
+    const sb = assertSupabase();
+    let q = sb.from("production_locks").select("*");
+    if (date) q = q.eq("date", date);
+    else { if (dateFrom) q = q.gte("date", dateFrom); if (dateTo) q = q.lte("date", dateTo); }
+    if (shift) q = q.eq("shift", shift);
+    if (type) q = q.eq("type", type);
+    q = q.order("date", { ascending: false }).order("shift", { ascending: false });
+    const { data, error } = await q;
+    if (error) throw error;
+    let locks = (data || []).map(mapLock);
+    // filter by item fields in JS (matches original semantics: lock doc has matching item)
+    const hasItemFilter = search || shippingLine || size || year || location;
+    if (hasItemFilter) {
+      locks = locks.filter((lock) => (lock.items || []).some((item) => {
+        if (search && !String(item.containerNo||"").toLowerCase().includes(String(search).toLowerCase())) return false;
+        if (shippingLine && !String(item.shippingLine||"").toLowerCase().includes(String(shippingLine).toLowerCase())) return false;
+        if (size && !String(item.size||"").toLowerCase().includes(String(size).toLowerCase())) return false;
+        if (year && !String(item.year||"").toLowerCase().includes(String(year).toLowerCase())) return false;
+        if (location && !String(item.location||"").toLowerCase().includes(String(location).toLowerCase())) return false;
+        return true;
+      }));
     }
-    const lockType = type || (depotIds?.length ? 'depot' : 'container')
-    let lock = await ProductionLock.findOne({ date, shift, type: lockType })
-    if (lock) {
-      lock.items = mergeItems(lock.items, items || [])
-      lock.createdBy = req.user.username
-      await lock.save()
+    res.json(locks);
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
+
+router.post("/", authMiddleware, async (req, res) => {
+  try {
+    const { date, shift, items, containerIds, depotIds, type } = req.body;
+    if (!date || !shift) return res.status(400).json({ message: "Thieu ngay hoac ca" });
+    const lockType = type || (depotIds?.length ? "depot" : "container");
+    const sb = assertSupabase();
+    const { data: existing } = await sb.from("production_locks").select("*").eq("date", date).eq("shift", shift).eq("type", lockType).maybeSingle();
+    let lock;
+    if (existing) {
+      const merged = mergeItems(existing.items || [], items || []);
+      const { data, error } = await sb.from("production_locks").update({ items: merged, created_by: req.user.username }).eq("id", existing.id).select().single();
+      if (error) throw error; lock = data;
     } else {
-      lock = await ProductionLock.create({
-        date, shift, type: lockType, createdBy: req.user.username, items: items || [],
-      })
+      const { data, error } = await sb.from("production_locks").insert({ date, shift, type: lockType, created_by: req.user.username, items: items || [] }).select().single();
+      if (error) throw error; lock = data;
     }
     if (items && items.length) {
       if (depotIds && depotIds.length) {
-        await Depot.updateMany(
-          { _id: { $in: depotIds } },
-          { $set: { locked: true } }
-        )
+        await sb.from("depots").update({ locked: true }).in("id", depotIds);
       } else if (containerIds && containerIds.length) {
-        await Container.updateMany(
-          { _id: { $in: containerIds } },
-          { $set: { locked: true } }
-        )
+        await sb.from("containers").update({ locked: true }).in("id", containerIds);
       } else {
-        const containerNos = [...new Set(items.map(i => i.containerNo).filter(Boolean))]
-        if (containerNos.length) {
-          await Container.updateMany(
-            { containerNo: { $in: containerNos } },
-            { $set: { locked: true } }
-          )
-        }
+        const containerNos = [...new Set(items.map((i) => i.containerNo).filter(Boolean))];
+        if (containerNos.length) await sb.from("containers").update({ locked: true }).in("container_no", containerNos);
       }
-      updateShippingListFromLock(items, date).catch(err => console.error('updateShippingListFromLock error:', err))
+      updateShippingListFromLock(items, date).catch((err) => console.error("updateShippingListFromLock error:", err));
     }
-    res.status(201).json(lock)
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
+    res.status(201).json(mapLock(lock));
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-// PUT /api/locks/:id/items — add items to existing lock (no duplicates)
-router.put('/:id/items', authMiddleware, async (req, res) => {
+router.put("/:id/items", authMiddleware, async (req, res) => {
   try {
-    const { items } = req.body
-    if (!items || !items.length) {
-      return res.status(400).json({ message: 'Danh sách items trống' })
-    }
-    const lock = await ProductionLock.findById(req.params.id)
-    if (!lock) return res.status(404).json({ message: 'Không tìm thấy lock' })
-    lock.items = mergeItems(lock.items, items)
-    await lock.save()
-    if (items && items.length) {
-      const containerNos = [...new Set(items.map(i => i.containerNo).filter(Boolean))]
-      if (containerNos.length) {
-        await Container.updateMany(
-          { containerNo: { $in: containerNos } },
-          { $set: { locked: true } }
-        )
-      }
-      updateShippingListFromLock(items, lock.date).catch(err => console.error('updateShippingListFromLock error:', err))
-    }
-    res.json(lock)
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
+    const { items } = req.body;
+    if (!items || !items.length) return res.status(400).json({ message: "Danh sach items trong" });
+    const sb = assertSupabase();
+    const { data: lock } = await sb.from("production_locks").select("*").eq("id", req.params.id).maybeSingle();
+    if (!lock) return res.status(404).json({ message: "Khong tim thay lock" });
+    const merged = mergeItems(lock.items || [], items);
+    const { data, error } = await sb.from("production_locks").update({ items: merged }).eq("id", lock.id).select().single();
+    if (error) throw error;
+    const containerNos = [...new Set(items.map((i) => i.containerNo).filter(Boolean))];
+    if (containerNos.length) await sb.from("containers").update({ locked: true }).in("container_no", containerNos);
+    updateShippingListFromLock(items, lock.date).catch((err) => console.error("updateShippingListFromLock error:", err));
+    res.json(mapLock(data));
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-// PUT /api/locks/:id/items/:itemId — update one item
-router.put('/:id/items/:itemId', authMiddleware, async (req, res) => {
+router.put("/:id/items/:itemId", authMiddleware, async (req, res) => {
   try {
-    const lock = await ProductionLock.findOneAndUpdate(
-      { _id: req.params.id, 'items._id': req.params.itemId },
-      { $set: Object.fromEntries(
-        Object.entries(req.body).map(([k, v]) => [`items.$.${k}`, v])
-      )},
-      { new: true }
-    )
-    if (!lock) return res.status(404).json({ message: 'Không tìm thấy' })
-    res.json(lock)
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
+    const sb = assertSupabase();
+    const { data: lock } = await sb.from("production_locks").select("*").eq("id", req.params.id).maybeSingle();
+    if (!lock) return res.status(404).json({ message: "Khong tim thay" });
+    const items = (lock.items || []).map((it) => (String(it._id) === String(req.params.itemId) ? { ...it, ...req.body } : it));
+    const found = (lock.items || []).some((it) => String(it._id) === String(req.params.itemId));
+    if (!found) return res.status(404).json({ message: "Khong tim thay" });
+    const { data, error } = await sb.from("production_locks").update({ items }).eq("id", lock.id).select().single();
+    if (error) throw error;
+    res.json(mapLock(data));
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-// DELETE /api/locks/:id/items/:itemId — remove one item
-router.delete('/:id/items/:itemId', authMiddleware, async (req, res) => {
+router.delete("/:id/items/:itemId", authMiddleware, async (req, res) => {
   try {
-    const lock = await ProductionLock.findById(req.params.id)
-    if (!lock) return res.status(404).json({ message: 'Không tìm thấy' })
-    const item = lock.items.id(req.params.itemId)
-    if (!item) return res.status(404).json({ message: 'Không tìm thấy item' })
-    const { containerNo } = item
-    lock.items.pull(req.params.itemId)
-    await lock.save()
+    const sb = assertSupabase();
+    const { data: lock } = await sb.from("production_locks").select("*").eq("id", req.params.id).maybeSingle();
+    if (!lock) return res.status(404).json({ message: "Khong tim thay" });
+    const item = (lock.items || []).find((it) => String(it._id) === String(req.params.itemId));
+    if (!item) return res.status(404).json({ message: "Khong tim thay item" });
+    const containerNo = item.containerNo;
+    const items = (lock.items || []).filter((it) => String(it._id) !== String(req.params.itemId));
+    const { data, error } = await sb.from("production_locks").update({ items }).eq("id", lock.id).select().single();
+    if (error) throw error;
     if (containerNo) {
-      const stillExists = await ProductionLock.findOne({ 'items.containerNo': containerNo })
-      if (!stillExists) {
-        await Container.updateMany({ containerNo }, { $set: { locked: false } })
-      }
+      const { data: still } = await sb.from("production_locks").select("id,items");
+      const stillExists = (still || []).some((l) => (l.items || []).some((it) => it.containerNo === containerNo));
+      if (!stillExists) await sb.from("containers").update({ locked: false }).eq("container_no", containerNo);
     }
-    res.json(lock)
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
+    res.json(mapLock(data));
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-// DELETE /api/locks/:id — delete entire lock
-router.delete('/:id', authMiddleware, async (req, res) => {
+router.delete("/:id", authMiddleware, async (req, res) => {
   try {
-    const lock = await ProductionLock.findById(req.params.id)
-    if (!lock) return res.status(404).json({ message: 'Không tìm thấy' })
-    const containerNos = [...new Set(lock.items.map(i => i.containerNo))]
-    await ProductionLock.findByIdAndDelete(req.params.id)
+    const sb = assertSupabase();
+    const { data: lock } = await sb.from("production_locks").select("*").eq("id", req.params.id).maybeSingle();
+    if (!lock) return res.status(404).json({ message: "Khong tim thay" });
+    const containerNos = [...new Set((lock.items || []).map((i) => i.containerNo).filter(Boolean))];
+    await sb.from("production_locks").delete().eq("id", lock.id);
+    const { data: allLocks } = await sb.from("production_locks").select("id,items");
     for (const containerNo of containerNos) {
-      const stillExists = await ProductionLock.findOne({ 'items.containerNo': containerNo })
-      if (!stillExists) {
-        await Container.updateMany({ containerNo }, { $set: { locked: false } })
-      }
+      const stillExists = (allLocks || []).some((l) => (l.items || []).some((it) => it.containerNo === containerNo));
+      if (!stillExists) await sb.from("containers").update({ locked: false }).eq("container_no", containerNo);
     }
-    res.json({ message: 'Đã xóa' })
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
+    res.json({ message: "Da xoa" });
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-router.get('/frequencies', authMiddleware, async (req, res) => {
+router.get("/frequencies", authMiddleware, async (req, res) => {
   try {
-    const result = await ProductionLock.aggregate([
-      { $unwind: '$items' },
-      { $group: { _id: '$items.containerNo', count: { $sum: 1 } } },
-      { $sort: { count: -1 } },
-    ])
-    const map = {}
-    result.forEach(r => { map[r._id] = r.count })
-    res.json(map)
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
-
-// GET /api/locks/container-data/:containerNo — return unique container data from lock items
-router.get('/container-data/:containerNo', authMiddleware, async (req, res) => {
-  try {
-    const escaped = req.params.containerNo.toUpperCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    const result = await ProductionLock.aggregate([
-      { $unwind: '$items' },
-      { $match: { 'items.containerNo': { $regex: '^' + escaped } } },
-      { $sort: { 'items.containerNo': 1 } },
-      {
-        $group: {
-          _id: {
-            containerNo: '$items.containerNo',
-            shippingLine: '$items.shippingLine',
-            size: '$items.size',
-            year: '$items.year',
-            location: '$items.location',
-            bay: '$items.bay',
-            remark: '$items.remark',
-          },
-        },
-      },
-      {
-        $project: {
-          _id: 0,
-          containerNo: '$_id.containerNo',
-          shippingLine: '$_id.shippingLine',
-          size: '$_id.size',
-          year: '$_id.year',
-          location: '$_id.location',
-          bay: '$_id.bay',
-          remark: '$_id.remark',
-        },
-      },
-      { $limit: 30 },
-    ])
-    res.json(result)
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
-
-// POST /api/locks/check-status — check which containers are locked
-router.post('/check-status', authMiddleware, async (req, res) => {
-  try {
-    const { containerNos } = req.body
-    if (!containerNos || !containerNos.length) {
-      return res.json({})
+    const sb = assertSupabase();
+    const { data, error } = await sb.from("production_locks").select("items");
+    if (error) throw error;
+    const map = {};
+    for (const lock of data || []) for (const item of (lock.items || [])) {
+      if (!item.containerNo) continue;
+      map[item.containerNo] = (map[item.containerNo] || 0) + 1;
     }
-    const locks = await ProductionLock.find(
-      { 'items.containerNo': { $in: containerNos } },
-      { 'items.containerNo': 1 }
-    ).lean()
-    const lockedSet = new Set()
-    locks.forEach(lock => {
-      lock.items.forEach(item => {
-        lockedSet.add(item.containerNo)
-      })
-    })
-    const result = {}
-    containerNos.forEach(no => {
-      result[no] = lockedSet.has(no)
-    })
-    res.json(result)
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
+    res.json(map);
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-export default router
+router.get("/container-data/:containerNo", authMiddleware, async (req, res) => {
+  try {
+    const needle = String(req.params.containerNo || "").toUpperCase();
+    const sb = assertSupabase();
+    const { data, error } = await sb.from("production_locks").select("items");
+    if (error) throw error;
+    const seen = new Set();
+    const out = [];
+    for (const lock of data || []) for (const item of (lock.items || [])) {
+      const cn = String(item.containerNo || "").toUpperCase();
+      if (!cn.startsWith(needle)) continue;
+      const row = { containerNo: item.containerNo, shippingLine: item.shippingLine, size: item.size, year: item.year, location: item.location, bay: item.bay, remark: item.remark };
+      const key = JSON.stringify(row);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(row);
+      if (out.length >= 30) return res.json(out);
+    }
+    res.json(out);
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
+
+router.post("/check-status", authMiddleware, async (req, res) => {
+  try {
+    const { containerNos } = req.body;
+    if (!containerNos || !containerNos.length) return res.json({});
+    const sb = assertSupabase();
+    const { data, error } = await sb.from("production_locks").select("items");
+    if (error) throw error;
+    const lockedSet = new Set();
+    for (const lock of data || []) for (const item of (lock.items || [])) if (item.containerNo) lockedSet.add(item.containerNo);
+    const result = {};
+    containerNos.forEach((no) => { result[no] = lockedSet.has(no); });
+    res.json(result);
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
+
+export default router;

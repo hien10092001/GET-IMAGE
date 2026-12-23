@@ -1,387 +1,348 @@
-import { Router } from 'express'
-import SanLuongHT from '../models/SanLuongHT.js'
-import SanLuongTab from '../models/SanLuongTab.js'
-import EorHistory from '../models/EorHistory.js'
-import { authMiddleware, roleMiddleware } from '../middleware/auth.js'
+﻿import { Router } from "express";
+import { assertSupabase } from "../supabase.js";
+import { authMiddleware, roleMiddleware } from "../middleware/auth.js";
 
-const router = Router()
+const router = Router();
+router.use(authMiddleware, roleMiddleware("Admin"));
 
-router.use(authMiddleware, roleMiddleware('Admin'))
+const normalizeKind = (v) => (String(v || "").trim().toLowerCase() === "reefer" ? "reefer" : "dry");
+const normalizeBool = (v) => v === true || v === "true" || v === 1 || v === "1";
+const normalizeTabId = (v) => String(v || "").trim();
 
-const normalizeKind = (v) => (String(v || '').trim().toLowerCase() === 'reefer' ? 'reefer' : 'dry')
-
-const normalizeBool = (v) => v === true || v === 'true' || v === 1 || v === '1'
-
-const normalizeTabId = (v) => String(v || '').trim()
+const mapTab = (r) => r && ({ _id: r.id, id: r.id, name: r.name, kind: r.kind, enableSitCang: !!r.enable_sit_cang, order: r.order || 0, isDefault: !!r.is_default, createdAt: r.created_at, updatedAt: r.updated_at });
+const mapItem = (r) => r && ({
+  _id: r.id, id: r.id,
+  kind: r.kind || "dry", tabId: r.tab_id || "",
+  containerNo: r.container_no || "", nBg: r.n_bg || "", nApr: r.n_apr || "", sztp: r.sztp || "",
+  nComplete: r.n_complete || "", nSc: r.n_sc || "", nVs: r.n_vs || "", nPti: r.n_pti || "", nGuiHinh: r.n_gui_hinh || "",
+  remark: r.remark || "", tienApr: r.tien_apr || "", tienHt: r.tien_ht || "",
+  chiTietSc: r.chi_tiet_sc || "", chiTietBg: r.chi_tiet_bg || "", chiTietApp: r.chi_tiet_app || "",
+  order: r.order || 0, createdAt: r.created_at, updatedAt: r.updated_at,
+});
+const unmapItem = (item) => ({
+  tab_id: normalizeTabId(item.tabId),
+  kind: normalizeKind(item.kind),
+  container_no: String(item.containerNo || "").trim().toUpperCase(),
+  n_bg: String(item.nBg || "").trim(),
+  n_apr: String(item.nApr || "").trim(),
+  sztp: String(item.sztp || "").trim(),
+  n_complete: String(item.nComplete || "").trim(),
+  n_sc: String(item.nSc || "").trim(),
+  n_vs: String(item.nVs || "").trim(),
+  n_pti: String(item.nPti || "").trim(),
+  n_gui_hinh: String(item.nGuiHinh || "").trim(),
+  remark: String(item.remark || "").trim(),
+  tien_apr: String(item.tienApr || "").trim(),
+  tien_ht: String(item.tienHt || "").trim(),
+  chi_tiet_sc: String(item.chiTietSc || "").trim(),
+  chi_tiet_bg: String(item.chiTietBg || "").trim(),
+  chi_tiet_app: String(item.chiTietApp || "").trim(),
+});
 
 const normalizeEorRows = (rows) => (Array.isArray(rows) ? rows : []).map((r, i) => ({
   _key: String(r?._key || `eor-${Date.now()}-${i}`),
-  estimateNo: String(r?.estimateNo || '').trim(),
-  estimateDate: String(r?.estimateDate || '').trim(),
-  container: String(r?.container || '').trim().toUpperCase(),
-  size: String(r?.size || '').trim(),
-  labor: String(r?.labor ?? '').trim(),
-  component: String(r?.component || '').trim(),
-  location: String(r?.location || '').trim(),
-  damage: String(r?.damage || '').trim(),
-  repair: String(r?.repair || '').trim(),
-  length: String(r?.length ?? '').trim(),
-  width: String(r?.width ?? '').trim(),
-  qty: String(r?.qty ?? '').trim(),
-  hour: String(r?.hour || '1').trim() || '1',
-  material: String(r?.material ?? '').trim(),
-}))
-
+  estimateNo: String(r?.estimateNo || "").trim(),
+  estimateDate: String(r?.estimateDate || "").trim(),
+  container: String(r?.container || "").trim().toUpperCase(),
+  size: String(r?.size || "").trim(),
+  labor: String(r?.labor ?? "").trim(),
+  component: String(r?.component || "").trim(),
+  location: String(r?.location || "").trim(),
+  damage: String(r?.damage || "").trim(),
+  repair: String(r?.repair || "").trim(),
+  length: String(r?.length ?? "").trim(),
+  width: String(r?.width ?? "").trim(),
+  qty: String(r?.qty ?? "").trim(),
+  hour: String(r?.hour || "1").trim() || "1",
+  material: String(r?.material ?? "").trim(),
+}));
 const normalizeEorHistory = (body) => {
-  const rows = normalizeEorRows(body.rows)
+  const rows = normalizeEorRows(body.rows);
   return {
-    tabId: normalizeTabId(body.tabId),
-    name: String(body.name || '').trim(),
-    sourceFile: String(body.sourceFile || '').trim(),
-    estimateDate: String(body.estimateDate || '').trim(),
+    tab_id: normalizeTabId(body.tabId),
+    name: String(body.name || "").trim(),
+    source_file: String(body.sourceFile || "").trim(),
+    estimate_date: String(body.estimateDate || "").trim(),
     rows,
-    rowCount: rows.length,
+    row_count: rows.length,
+  };
+};
+const mapEor = (r) => r && ({ _id: r.id, id: r.id, tabId: r.tab_id || "", name: r.name || "", sourceFile: r.source_file || "", estimateDate: r.estimate_date || "", rowCount: r.row_count || 0, rows: r.rows || [], createdAt: r.created_at, updatedAt: r.updated_at });
+
+async function selectAllSanLuong(sb, tabId) {
+  const pageSize = 1000;
+  let from = 0;
+  const all = [];
+  while (true) {
+    let q = sb.from("san_luong_ht").select("*").order("order", { ascending: true }).order("created_at", { ascending: true }).range(from, from + pageSize - 1);
+    if (tabId) q = q.eq("tab_id", tabId);
+    const { data, error } = await q;
+    if (error) throw error;
+    const rows = data || [];
+    all.push(...rows);
+    if (rows.length < pageSize) break;
+    from += pageSize;
   }
+  return all;
 }
 
 const defaultTabId = async () => {
-  const tab = await SanLuongTab.findOne().sort({ order: 1, createdAt: 1 }).select('_id').lean()
-  return tab ? String(tab._id) : ''
-}
+  const sb = assertSupabase();
+  const { data } = await sb.from("san_luong_tabs").select("id").order("order", { ascending: true }).order("created_at", { ascending: true }).limit(1).maybeSingle();
+  return data ? String(data.id) : "";
+};
 
-const normalizeItem = (item) => ({
-  tabId: normalizeTabId(item.tabId),
-  kind: normalizeKind(item.kind),
-  containerNo: String(item.containerNo || '').trim().toUpperCase(),
-  nBg: String(item.nBg || '').trim(),
-  nApr: String(item.nApr || '').trim(),
-  sztp: String(item.sztp || '').trim(),
-  nComplete: String(item.nComplete || '').trim(),
-  nSc: String(item.nSc || '').trim(),
-  nVs: String(item.nVs || '').trim(),
-  nPti: String(item.nPti || '').trim(),
-  nGuiHinh: String(item.nGuiHinh || '').trim(),
-  remark: String(item.remark || '').trim(),
-  tienApr: String(item.tienApr || '').trim(),
-  tienHt: String(item.tienHt || '').trim(),
-  chiTietSc: String(item.chiTietSc || '').trim(),
-  chiTietBg: String(item.chiTietBg || '').trim(),
-  chiTietApp: String(item.chiTietApp || '').trim(),
-})
-
-router.get('/tabs', authMiddleware, async (req, res) => {
+router.get("/tabs", authMiddleware, async (req, res) => {
   try {
-    const tabs = await SanLuongTab.find().sort({ order: 1, createdAt: 1 }).lean()
-    res.json(tabs)
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
+    const sb = assertSupabase();
+    const { data, error } = await sb.from("san_luong_tabs").select("*").order("order", { ascending: true }).order("created_at", { ascending: true });
+    if (error) throw error;
+    res.json((data || []).map(mapTab));
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-router.post('/tabs', authMiddleware, async (req, res) => {
+router.post("/tabs", authMiddleware, async (req, res) => {
   try {
-    const name = String(req.body.name || '').trim()
-    const kind = normalizeKind(req.body.kind)
-    const enableSitCang = normalizeBool(req.body.enableSitCang)
-    if (!name) return res.status(400).json({ message: 'Nhập tên tab' })
-    const maxOrderDoc = await SanLuongTab.findOne().sort({ order: -1 }).select('order').lean()
-    const created = await SanLuongTab.create({
-      name,
-      kind,
-      enableSitCang,
-      order: (maxOrderDoc?.order || 0) + 1,
-    })
-    res.status(201).json(created)
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
+    const name = String(req.body.name || "").trim();
+    const kind = normalizeKind(req.body.kind);
+    const enableSitCang = normalizeBool(req.body.enableSitCang);
+    if (!name) return res.status(400).json({ message: "Nhap ten tab" });
+    const sb = assertSupabase();
+    const { data: maxOrderDoc } = await sb.from("san_luong_tabs").select("order").order("order", { ascending: false }).limit(1).maybeSingle();
+    const { data, error } = await sb.from("san_luong_tabs").insert({ name, kind, enable_sit_cang: enableSitCang, order: (maxOrderDoc?.order || 0) + 1 }).select().single();
+    if (error) throw error;
+    res.status(201).json(mapTab(data));
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-router.put('/tabs/:id', authMiddleware, async (req, res) => {
+router.put("/tabs/:id", authMiddleware, async (req, res) => {
   try {
-    const hasName = req.body.name !== undefined
-    const name = String(req.body.name || '').trim()
-    if (hasName && !name) return res.status(400).json({ message: 'Nhập tên tab' })
-    const tab = await SanLuongTab.findById(req.params.id)
-    if (!tab) return res.status(404).json({ message: 'Không tìm thấy tab' })
-    if (tab.isDefault && hasName && name !== tab.name) {
-      return res.status(400).json({ message: 'Tab SL KHÔ mặc định không thể đổi tên' })
-    }
-    if (hasName && !tab.isDefault) tab.name = name
-    if (req.body.enableSitCang !== undefined) {
-      tab.enableSitCang = normalizeBool(req.body.enableSitCang)
-    }
-    await tab.save()
-    res.json(tab)
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
+    const hasName = req.body.name !== undefined;
+    const name = String(req.body.name || "").trim();
+    if (hasName && !name) return res.status(400).json({ message: "Nhap ten tab" });
+    const sb = assertSupabase();
+    const { data: tab } = await sb.from("san_luong_tabs").select("*").eq("id", req.params.id).maybeSingle();
+    if (!tab) return res.status(404).json({ message: "Khong tim thay tab" });
+    if (tab.is_default && hasName && name !== tab.name) return res.status(400).json({ message: "Tab mac dinh khong the doi ten" });
+    const patch = {};
+    if (hasName && !tab.is_default) patch.name = name;
+    if (req.body.enableSitCang !== undefined) patch.enable_sit_cang = normalizeBool(req.body.enableSitCang);
+    const { data, error } = await sb.from("san_luong_tabs").update(patch).eq("id", tab.id).select().single();
+    if (error) throw error;
+    res.json(mapTab(data));
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-router.delete('/tabs/:id', authMiddleware, async (req, res) => {
+router.delete("/tabs/:id", authMiddleware, async (req, res) => {
   try {
-    const tab = await SanLuongTab.findById(req.params.id)
-    if (!tab) return res.status(404).json({ message: 'Không tìm thấy tab' })
-    if (tab.isDefault) {
-      return res.status(400).json({ message: 'Không thể xóa tab SL KHÔ mặc định' })
-    }
-    const removedItems = await SanLuongHT.countDocuments({ tabId: String(tab._id) })
-    await SanLuongHT.deleteMany({ tabId: String(tab._id) })
-    await EorHistory.deleteMany({ tabId: String(tab._id) })
-    await SanLuongTab.findByIdAndDelete(tab._id)
-    res.json({ deleted: true, removedItems })
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
+    const sb = assertSupabase();
+    const { data: tab } = await sb.from("san_luong_tabs").select("*").eq("id", req.params.id).maybeSingle();
+    if (!tab) return res.status(404).json({ message: "Khong tim thay tab" });
+    if (tab.is_default) return res.status(400).json({ message: "Khong the xoa tab mac dinh" });
+    const { data: removed } = await sb.from("san_luong_ht").delete().eq("tab_id", String(tab.id)).select("id");
+    await sb.from("eor_histories").delete().eq("tab_id", String(tab.id));
+    await sb.from("san_luong_tabs").delete().eq("id", tab.id);
+    res.json({ deleted: true, removedItems: (removed || []).length });
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-router.get('/eor-history', authMiddleware, async (req, res) => {
+router.get("/eor-history", authMiddleware, async (req, res) => {
   try {
-    const tabId = normalizeTabId(req.query.tabId)
-    const filter = tabId ? { tabId } : {}
-    const records = await EorHistory.find(filter).sort({ createdAt: -1 }).select('-rows').lean()
-    res.json(records)
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
+    const tabId = normalizeTabId(req.query.tabId);
+    const sb = assertSupabase();
+    let q = sb.from("eor_histories").select("id,tab_id,name,source_file,estimate_date,row_count,created_at,updated_at").order("created_at", { ascending: false });
+    if (tabId) q = q.eq("tab_id", tabId);
+    const { data, error } = await q;
+    if (error) throw error;
+    res.json((data || []).map(mapEor));
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-router.get('/eor-history/:id', authMiddleware, async (req, res) => {
+router.get("/eor-history/:id", authMiddleware, async (req, res) => {
   try {
-    const record = await EorHistory.findById(req.params.id).lean()
-    if (!record) return res.status(404).json({ message: 'Không tìm thấy lịch sử EOR' })
-    res.json(record)
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
+    const sb = assertSupabase();
+    const { data, error } = await sb.from("eor_histories").select("*").eq("id", req.params.id).maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ message: "Khong tim thay lich su EOR" });
+    res.json(mapEor(data));
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-router.post('/eor-history', authMiddleware, async (req, res) => {
+router.post("/eor-history", authMiddleware, async (req, res) => {
   try {
-    const data = normalizeEorHistory(req.body)
-    if (!data.name) return res.status(400).json({ message: 'Nhập tên EOR' })
-    const created = await EorHistory.create(data)
-    res.status(201).json(created)
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
+    const data = normalizeEorHistory(req.body);
+    if (!data.name) return res.status(400).json({ message: "Nhap ten EOR" });
+    const sb = assertSupabase();
+    const { data: created, error } = await sb.from("eor_histories").insert(data).select().single();
+    if (error) throw error;
+    res.status(201).json(mapEor(created));
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-router.put('/eor-history/:id', authMiddleware, async (req, res) => {
+router.put("/eor-history/:id", authMiddleware, async (req, res) => {
   try {
-    const record = await EorHistory.findById(req.params.id)
-    if (!record) return res.status(404).json({ message: 'Không tìm thấy lịch sử EOR' })
+    const sb = assertSupabase();
+    const { data: record } = await sb.from("eor_histories").select("*").eq("id", req.params.id).maybeSingle();
+    if (!record) return res.status(404).json({ message: "Khong tim thay lich su EOR" });
+    const patch = {};
     if (req.body.name !== undefined) {
-      const name = String(req.body.name || '').trim()
-      if (!name) return res.status(400).json({ message: 'Nhập tên EOR' })
-      record.name = name
+      const name = String(req.body.name || "").trim();
+      if (!name) return res.status(400).json({ message: "Nhap ten EOR" });
+      patch.name = name;
     }
-    if (req.body.sourceFile !== undefined) record.sourceFile = String(req.body.sourceFile || '').trim()
-    if (req.body.estimateDate !== undefined) record.estimateDate = String(req.body.estimateDate || '').trim()
-    if (req.body.rows !== undefined) {
-      record.rows = normalizeEorRows(req.body.rows)
-      record.rowCount = record.rows.length
-    }
-    await record.save()
-    res.json(record)
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
+    if (req.body.sourceFile !== undefined) patch.source_file = String(req.body.sourceFile || "").trim();
+    if (req.body.estimateDate !== undefined) patch.estimate_date = String(req.body.estimateDate || "").trim();
+    if (req.body.rows !== undefined) { patch.rows = normalizeEorRows(req.body.rows); patch.row_count = patch.rows.length; }
+    const { data, error } = await sb.from("eor_histories").update(patch).eq("id", record.id).select().single();
+    if (error) throw error;
+    res.json(mapEor(data));
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-router.delete('/eor-history/:id', authMiddleware, async (req, res) => {
+router.delete("/eor-history/:id", authMiddleware, async (req, res) => {
   try {
-    const removed = await EorHistory.findByIdAndDelete(req.params.id)
-    if (!removed) return res.status(404).json({ message: 'Không tìm thấy lịch sử EOR' })
-    res.json({ deleted: true })
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
+    const sb = assertSupabase();
+    const { data, error } = await sb.from("eor_histories").delete().eq("id", req.params.id).select("id").maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ message: "Khong tim thay lich su EOR" });
+    res.json({ deleted: true });
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-router.get('/', authMiddleware, async (req, res) => {
+router.get("/", authMiddleware, async (req, res) => {
   try {
-    const tabId = normalizeTabId(req.query.tabId)
-    const filter = tabId ? { tabId } : {}
-    const items = await SanLuongHT.find(filter).sort({ order: 1, createdAt: 1 }).lean()
-    res.json(items)
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
+    const tabId = normalizeTabId(req.query.tabId);
+    const sb = assertSupabase();
+    const data = await selectAllSanLuong(sb, tabId || undefined);
+    res.json((data || []).map(mapItem));
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-router.post('/import', authMiddleware, async (req, res) => {
+router.post("/import", authMiddleware, async (req, res) => {
   try {
-    const { items } = req.body
-    if (!Array.isArray(items) || items.length === 0) {
-      return res.status(400).json({ message: 'Không có dữ liệu để nhập' })
+    const { items } = req.body;
+    if (!Array.isArray(items) || items.length === 0) return res.status(400).json({ message: "Khong co du lieu de nhap" });
+    const uniqueMap = new Map();
+    for (const raw of items) { const item = unmapItem(raw); if (item.container_no) uniqueMap.set(`${item.tab_id}:${item.container_no}`, item); }
+    const normalized = [...uniqueMap.values()];
+    if (!normalized.length) return res.status(400).json({ message: "Khong co dong du lieu hop le" });
+    if (normalized.some(i => !i.tab_id)) {
+      const fallback = await defaultTabId();
+      if (!fallback) return res.status(400).json({ message: "Chua co tab de nhap du lieu" });
+      normalized.forEach(i => { if (!i.tab_id) i.tab_id = fallback; });
     }
-
-    const uniqueMap = new Map()
-    for (const raw of items) {
-      const item = normalizeItem(raw)
-      if (item.containerNo) uniqueMap.set(`${item.tabId}:${item.containerNo}`, item)
+    const sb = assertSupabase();
+    // fetch existing for these keys
+    const tabIds = [...new Set(normalized.map(i => i.tab_id))];
+    let existing = [];
+    for (const tid of tabIds) {
+      const nos = normalized.filter(i => i.tab_id === tid).map(i => i.container_no);
+      const { data } = await sb.from("san_luong_ht").select("id,tab_id,container_no").eq("tab_id", tid).in("container_no", nos);
+      existing = existing.concat(data || []);
     }
-    const normalized = [...uniqueMap.values()]
-    if (!normalized.length) {
-      return res.status(400).json({ message: 'Không có dòng dữ liệu hợp lệ' })
-    }
-
-    if (normalized.some(i => !i.tabId)) {
-      const fallback = await defaultTabId()
-      if (!fallback) return res.status(400).json({ message: 'Chưa có tab để nhập dữ liệu' })
-      normalized.forEach(i => { if (!i.tabId) i.tabId = fallback })
-    }
-
-    const existingDocs = await SanLuongHT.find(
-      { $or: normalized.map(i => ({ tabId: i.tabId, containerNo: i.containerNo })) }
-    ).select('tabId containerNo').lean()
-    const existingSet = new Set(existingDocs.map(d => `${d.tabId || ''}:${d.containerNo}`))
-
-    const maxOrderDoc = await SanLuongHT.findOne().sort({ order: -1 }).select('order').lean()
-    let nextOrder = (maxOrderDoc?.order || 0) + 1
-
-    const ops = normalized.map(item => {
-      const fields = {
-        kind: item.kind,
-        nBg: item.nBg,
-        nApr: item.nApr,
-        sztp: item.sztp,
-        nComplete: item.nComplete,
-        nSc: item.nSc,
-        nVs: item.nVs,
-        nPti: item.nPti,
-        nGuiHinh: item.nGuiHinh,
-        remark: item.remark,
-        tienHt: item.tienHt,
-        chiTietSc: item.chiTietSc,
-        chiTietBg: item.chiTietBg,
-        chiTietApp: item.chiTietApp,
+    const existingSet = new Set(existing.map(d => `${d.tab_id || ""}:${d.container_no}`));
+    const { data: maxOrderDoc } = await sb.from("san_luong_ht").select("order").order("order", { ascending: false }).limit(1).maybeSingle();
+    let nextOrder = (maxOrderDoc?.order || 0) + 1;
+    const toInsert = [];
+    for (const item of normalized) {
+      const fields = { kind: item.kind, n_bg: item.n_bg, n_apr: item.n_apr, sztp: item.sztp, n_complete: item.n_complete, n_sc: item.n_sc, n_vs: item.n_vs, n_pti: item.n_pti, n_gui_hinh: item.n_gui_hinh, remark: item.remark, tien_ht: item.tien_ht, chi_tiet_sc: item.chi_tiet_sc, chi_tiet_bg: item.chi_tiet_bg, chi_tiet_app: item.chi_tiet_app };
+      if (existingSet.has(`${item.tab_id}:${item.container_no}`)) {
+        await sb.from("san_luong_ht").update(fields).eq("tab_id", item.tab_id).eq("container_no", item.container_no);
+      } else {
+        toInsert.push({ ...item, order: nextOrder++ });
       }
-      if (existingSet.has(`${item.tabId}:${item.containerNo}`)) {
-        return { updateOne: { filter: { tabId: item.tabId, containerNo: item.containerNo }, update: { $set: fields } } }
-      }
-      return { insertOne: { document: { ...item, order: nextOrder++ } } }
-    })
-    await SanLuongHT.bulkWrite(ops)
+    }
+    if (toInsert.length) await sb.from("san_luong_ht").insert(toInsert);
+    const all = await selectAllSanLuong(sb);
+    res.json({ imported: normalized.length, items: (all || []).map(mapItem) });
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-    const all = await SanLuongHT.find().sort({ order: 1, createdAt: 1 }).lean()
-    res.json({ imported: normalized.length, items: all })
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
-
-router.post('/', authMiddleware, async (req, res) => {
+router.post("/", authMiddleware, async (req, res) => {
   try {
-    const item = normalizeItem(req.body)
-    if (!item.containerNo) {
-      return res.status(400).json({ message: 'Thiếu số container' })
-    }
-    if (!item.tabId) {
-      const fallback = await defaultTabId()
-      if (!fallback) return res.status(400).json({ message: 'Chưa có tab để thêm dữ liệu' })
-      item.tabId = fallback
-    }
-    const maxOrderDoc = await SanLuongHT.findOne().sort({ order: -1 }).select('order').lean()
-    const created = await SanLuongHT.create({ ...item, order: (maxOrderDoc?.order || 0) + 1 })
-    res.status(201).json(created)
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
+    const item = unmapItem(req.body);
+    if (!item.container_no) return res.status(400).json({ message: "Thieu so container" });
+    if (!item.tab_id) { const fallback = await defaultTabId(); if (!fallback) return res.status(400).json({ message: "Chua co tab de them du lieu" }); item.tab_id = fallback; }
+    const sb = assertSupabase();
+    const { data: maxOrderDoc } = await sb.from("san_luong_ht").select("order").order("order", { ascending: false }).limit(1).maybeSingle();
+    const { data, error } = await sb.from("san_luong_ht").insert({ ...item, order: (maxOrderDoc?.order || 0) + 1 }).select().single();
+    if (error) throw error;
+    res.status(201).json(mapItem(data));
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-router.post('/delete-many', authMiddleware, async (req, res) => {
+router.post("/delete-many", authMiddleware, async (req, res) => {
   try {
-    const { ids } = req.body
-    if (!Array.isArray(ids) || ids.length === 0) {
-      return res.status(400).json({ message: 'Chưa chọn dòng để xóa' })
-    }
-    const result = await SanLuongHT.deleteMany({ _id: { $in: ids } })
-    res.json({ deleted: result.deletedCount })
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
+    const { ids } = req.body;
+    if (!Array.isArray(ids) || ids.length === 0) return res.status(400).json({ message: "Chua chon dong de xoa" });
+    const sb = assertSupabase();
+    const { data, error } = await sb.from("san_luong_ht").delete().in("id", ids).select("id");
+    if (error) throw error;
+    res.json({ deleted: (data || []).length });
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-router.post('/insert-many', authMiddleware, async (req, res) => {
+router.post("/insert-many", authMiddleware, async (req, res) => {
   try {
-    const { items } = req.body
-    if (!Array.isArray(items) || items.length === 0) {
-      return res.status(400).json({ message: 'Không có dữ liệu để thêm' })
-    }
-    const normalized = items.map(normalizeItem).filter(i => i.containerNo)
-    if (!normalized.length) {
-      return res.status(400).json({ message: 'Không có dòng dữ liệu hợp lệ' })
-    }
-    if (normalized.some(i => !i.tabId)) {
-      const fallback = await defaultTabId()
-      if (!fallback) return res.status(400).json({ message: 'Chưa có tab để thêm dữ liệu' })
-      normalized.forEach(i => { if (!i.tabId) i.tabId = fallback })
-    }
-    const maxOrderDoc = await SanLuongHT.findOne().sort({ order: -1 }).select('order').lean()
-    let nextOrder = (maxOrderDoc?.order || 0) + 1
-    const docs = normalized.map(item => ({ ...item, order: nextOrder++ }))
-    await SanLuongHT.insertMany(docs)
-    const all = await SanLuongHT.find().sort({ order: 1, createdAt: 1 }).lean()
-    res.json({ inserted: docs.length, items: all })
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
+    const { items } = req.body;
+    if (!Array.isArray(items) || items.length === 0) return res.status(400).json({ message: "Khong co du lieu de them" });
+    const normalized = items.map(unmapItem).filter(i => i.container_no);
+    if (!normalized.length) return res.status(400).json({ message: "Khong co dong du lieu hop le" });
+    if (normalized.some(i => !i.tab_id)) { const fallback = await defaultTabId(); if (!fallback) return res.status(400).json({ message: "Chua co tab de them du lieu" }); normalized.forEach(i => { if (!i.tab_id) i.tab_id = fallback; }); }
+    const sb = assertSupabase();
+    const { data: maxOrderDoc } = await sb.from("san_luong_ht").select("order").order("order", { ascending: false }).limit(1).maybeSingle();
+    let nextOrder = (maxOrderDoc?.order || 0) + 1;
+    const docs = normalized.map(item => ({ ...item, order: nextOrder++ }));
+    const { error } = await sb.from("san_luong_ht").insert(docs);
+    if (error) throw error;
+    const all = await selectAllSanLuong(sb);
+    res.json({ inserted: docs.length, items: (all || []).map(mapItem) });
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-router.post('/update-many', authMiddleware, async (req, res) => {
+router.post("/update-many", authMiddleware, async (req, res) => {
   try {
-    const { ids, nApr, nComplete, nSc, nVs, nPti, nGuiHinh, tienApr } = req.body
-    if (!Array.isArray(ids) || ids.length === 0) {
-      return res.status(400).json({ message: 'Chưa chọn dòng để cập nhật' })
-    }
-    const fields = {}
-    if (nApr !== undefined) fields.nApr = String(nApr || '').trim()
-    if (nComplete !== undefined) fields.nComplete = String(nComplete || '').trim()
-    if (nSc !== undefined) fields.nSc = String(nSc || '').trim()
-    if (nVs !== undefined) fields.nVs = String(nVs || '').trim()
-    if (nPti !== undefined) fields.nPti = String(nPti || '').trim()
-    if (nGuiHinh !== undefined) fields.nGuiHinh = String(nGuiHinh || '').trim()
-    if (tienApr !== undefined) fields.tienApr = String(tienApr || '').trim()
-    if (Object.keys(fields).length === 0) {
-      return res.status(400).json({ message: 'Không có dữ liệu cập nhật' })
-    }
-    const result = await SanLuongHT.updateMany(
-      { _id: { $in: ids } },
-      { $set: fields }
-    )
-    const all = await SanLuongHT.find().sort({ order: 1, createdAt: 1 }).lean()
-    res.json({ updated: result.modifiedCount, items: all })
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
+    const { ids, nApr, nComplete, nSc, nVs, nPti, nGuiHinh, tienApr } = req.body;
+    if (!Array.isArray(ids) || ids.length === 0) return res.status(400).json({ message: "Chua chon dong de cap nhat" });
+    const fields = {};
+    if (nApr !== undefined) fields.n_apr = String(nApr || "").trim();
+    if (nComplete !== undefined) fields.n_complete = String(nComplete || "").trim();
+    if (nSc !== undefined) fields.n_sc = String(nSc || "").trim();
+    if (nVs !== undefined) fields.n_vs = String(nVs || "").trim();
+    if (nPti !== undefined) fields.n_pti = String(nPti || "").trim();
+    if (nGuiHinh !== undefined) fields.n_gui_hinh = String(nGuiHinh || "").trim();
+    if (tienApr !== undefined) fields.tien_apr = String(tienApr || "").trim();
+    if (Object.keys(fields).length === 0) return res.status(400).json({ message: "Khong co du lieu cap nhat" });
+    const sb = assertSupabase();
+    const { data, error } = await sb.from("san_luong_ht").update(fields).in("id", ids).select("id");
+    if (error) throw error;
+    const all = await selectAllSanLuong(sb);
+    res.json({ updated: (data || []).length, items: (all || []).map(mapItem) });
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-router.put('/:id', authMiddleware, async (req, res) => {
+router.put("/:id", authMiddleware, async (req, res) => {
   try {
-    const item = normalizeItem(req.body)
-    if (!item.containerNo) {
-      return res.status(400).json({ message: 'Thiếu số container' })
-    }
-    const update = { ...item }
-    if (!update.tabId) delete update.tabId
-    const updated = await SanLuongHT.findByIdAndUpdate(req.params.id, { $set: update }, { returnDocument: 'after' })
-    if (!updated) return res.status(404).json({ message: 'Không tìm thấy dòng dữ liệu' })
-    res.json(updated)
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
+    const item = unmapItem(req.body);
+    if (!item.container_no) return res.status(400).json({ message: "Thieu so container" });
+    const update = { ...item };
+    if (!update.tab_id) delete update.tab_id;
+    const sb = assertSupabase();
+    const { data, error } = await sb.from("san_luong_ht").update(update).eq("id", req.params.id).select().maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ message: "Khong tim thay dong du lieu" });
+    res.json(mapItem(data));
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-router.delete('/:id', authMiddleware, async (req, res) => {
+router.delete("/:id", authMiddleware, async (req, res) => {
   try {
-    const deleted = await SanLuongHT.findByIdAndDelete(req.params.id)
-    if (!deleted) return res.status(404).json({ message: 'Không tìm thấy dòng dữ liệu' })
-    res.json({ message: 'Đã xóa' })
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
+    const sb = assertSupabase();
+    const { data, error } = await sb.from("san_luong_ht").delete().eq("id", req.params.id).select("id").maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ message: "Khong tim thay dong du lieu" });
+    res.json({ message: "Da xoa" });
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-export default router
+export default router;

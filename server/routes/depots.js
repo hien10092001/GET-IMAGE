@@ -1,387 +1,279 @@
-import { Router } from 'express'
-import Depot from '../models/Depot.js'
-import ProductionLock from '../models/ProductionLock.js'
-import { authMiddleware, roleMiddleware } from '../middleware/auth.js'
+﻿import { Router } from "express";
+import { assertSupabase } from "../supabase.js";
+import { mapDepot } from "../db.js";
+import { authMiddleware, roleMiddleware } from "../middleware/auth.js";
 
-const router = Router()
+const router = Router();
 
 const adminGuard = (req, res, next) => {
-  authMiddleware(req, res, () => roleMiddleware('Admin')(req, res, next))
-}
+  authMiddleware(req, res, () => roleMiddleware("Admin")(req, res, next));
+};
 
 router.use((req, res, next) => {
-  if (req.method === 'GET' && req.path === '/') return next()
-  return adminGuard(req, res, next)
-})
+  if (req.method === "GET" && req.path === "/") return next();
+  return adminGuard(req, res, next);
+});
 
-const PUBLIC_FIELDS = ['_id', 'containerNo', 'shippingLine', 'size', 'location', 'remark', 'bay', 'locked', 'createdAt', '_source']
-
-const escapeRegex = (value = '') => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-
+const PUBLIC_FIELDS = ["_id", "containerNo", "shippingLine", "size", "location", "remark", "bay", "locked", "createdAt", "_source"];
+const escLike = (v = "") => String(v).replace(/[%_\\]/g, (m) => `\\${m}`);
 const toDateKey = (value) => {
-  if (!value) return ''
-  const date = value instanceof Date ? value : new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
-  const pad = (number) => String(number).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+  if (!value) return "";
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+};
+
+function applyDepotFilters(q, params) {
+  const { search, shippingLine, size, dateFrom, dateTo, location, remark, locked } = params;
+  if (search) {
+    const s = `%${escLike(search)}%`;
+    q = q.or(`container_no.ilike.${s},shipping_line.ilike.${s},location.ilike.${s}`);
+  } else if (locked === undefined || locked === "") {
+    q = q.or("locked.is.null,locked.eq.false");
+  }
+  if (shippingLine) q = q.eq("shipping_line", shippingLine);
+  if (size) q = q.eq("size", size);
+  if (location) q = q.ilike("location", `%${escLike(location)}%`);
+  if (remark) q = q.ilike("remark", `%${escLike(remark)}%`);
+  if (locked === "true") q = q.eq("locked", true);
+  else if (locked === "false") q = q.eq("locked", false);
+  if (dateFrom) q = q.gte("created_at", `${dateFrom}T00:00:00`);
+  if (dateTo) {
+    const end = new Date(`${dateTo}T00:00:00`);
+    end.setDate(end.getDate() + 1);
+    const pad = (n) => String(n).padStart(2, "0");
+    q = q.lt("created_at", `${end.getFullYear()}-${pad(end.getMonth() + 1)}-${pad(end.getDate())}T00:00:00`);
+  }
+  return q;
 }
 
-router.post('/', authMiddleware, async (req, res) => {
-  try {
-    const { containerNo, shippingLine, size, bay, location, remark, createdAt, hinhIn, hinhSC, folderIn, folderSC, folderSC2 } = req.body
-    if (!containerNo) {
-      return res.status(400).json({ message: 'Thiếu Container No' })
+function matchLockItem(item, params) {
+  const { search, shippingLine, size, location, remark } = params;
+  const s = (search || "").toLowerCase();
+  if (s) {
+    const hit = [item.containerNo, item.shippingLine, item.location].some(v => String(v||"").toLowerCase().includes(s));
+    if (!hit) return false;
+  }
+  if (shippingLine && String(item.shippingLine||"").toLowerCase() !== String(shippingLine).toLowerCase()) return false;
+  if (size && String(item.size||"").toLowerCase() !== String(size).toLowerCase()) return false;
+  if (location && !String(item.location||"").toLowerCase().includes(String(location).toLowerCase())) return false;
+  if (remark && !String(item.remark||"").toLowerCase().includes(String(remark).toLowerCase())) return false;
+  return true;
+}
+
+async function fetchLockItems(params) {
+  const sb = assertSupabase();
+  let q = sb.from("production_locks").select("*").eq("type", "depot");
+  const { dateFrom, dateTo } = params;
+  if (dateFrom) q = q.gte("date", dateFrom);
+  if (dateTo) q = q.lte("date", dateTo);
+  const { data, error } = await q;
+  if (error) throw error;
+  const out = [];
+  const seen = new Set();
+  for (const lock of data || []) {
+    for (const item of (lock.items || [])) {
+      if (!matchLockItem(item, params)) continue;
+      const row = {
+        _id: String(item._id || `${lock.id}-${item.containerNo}`),
+        lockId: String(lock.id),
+        containerNo: item.containerNo,
+        shippingLine: item.shippingLine,
+        size: item.size,
+        bay: item.bay,
+        location: item.location,
+        remark: item.remark,
+        locked: true,
+        lockDate: lock.date,
+        lockShift: lock.shift,
+        _source: "lock",
+        createdAt: lock.date ? new Date(`${lock.date}T00:00:00`) : null,
+      };
+      const key = `${row.containerNo}|${row.lockDate}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(row);
     }
+  }
+  return out;
+}
+
+router.post("/", authMiddleware, async (req, res) => {
+  try {
+    const { containerNo, shippingLine, size, bay, location, remark, createdAt, hinhIn, hinhSC, folderIn, folderSC, folderSC2 } = req.body;
+    if (!containerNo) return res.status(400).json({ message: "Thieu Container No" });
     const payload = {
-      containerNo: containerNo.toUpperCase(),
-      shippingLine,
-      size,
-      bay,
-      location,
-      remark,
-      hinhIn,
-      hinhSC,
-      folderIn,
-      folderSC,
-      folderSC2,
-      createdBy: req.user.username,
-    }
-    if (createdAt) payload.createdAt = createdAt
-    const depot = await Depot.create(payload)
-    res.status(201).json(depot)
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
+      container_no: String(containerNo).toUpperCase(),
+      shipping_line: shippingLine || "", size: size || "",
+      bay: bay || "", location: location || "", remark: remark || "",
+      hinh_in: !!hinhIn, hinh_sc: !!hinhSC, folder_in: folderIn || "", folder_sc: folderSC || "", folder_sc2: folderSC2 || "",
+      created_by: req.user.username,
+    };
+    if (createdAt) payload.created_at = new Date(createdAt).toISOString();
+    const sb = assertSupabase();
+    const { data, error } = await sb.from("depots").insert(payload).select().single();
+    if (error) throw error;
+    res.status(201).json(mapDepot(data));
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-router.get('/', async (req, res) => {
+router.get("/", async (req, res) => {
   try {
-    const { search, shippingLine, size, dateFrom, dateTo, location, remark, locked, page = 1, limit = 20, sort = 'createdAt', includeLocks } = req.query
-    const pageNum = Math.max(parseInt(page) || 1, 1)
-    const limitNum = Math.max(parseInt(limit) || 20, 1)
-    const skip = (pageNum - 1) * limitNum
-    const mergeLocks = includeLocks === '1' || includeLocks === 'true' || !!search
-    const sortKey = sort.startsWith('-') ? sort.slice(1) : sort
-    const sortDir = sort.startsWith('-') ? -1 : 1
+    const { search, shippingLine, size, dateFrom, dateTo, location, remark, locked, page = 1, limit = 20, sort = "createdAt", includeLocks } = req.query;
+    const pageNum = Math.max(parseInt(page) || 1, 1);
+    const limitNum = Math.max(parseInt(limit) || 20, 1);
+    const skip = (pageNum - 1) * limitNum;
+    const mergeLocks = includeLocks === "1" || includeLocks === "true" || !!search;
+    const sortKey = sort.startsWith("-") ? sort.slice(1) : sort;
+    const sortDir = sort.startsWith("-") ? -1 : 1;
+    const dbSortCol = ({ createdAt: "created_at", containerNo: "container_no", shippingLine: "shipping_line" }[sortKey] || "created_at");
+    const params = { search, shippingLine, size, dateFrom, dateTo, location, remark, locked };
+    const sb = assertSupabase();
 
-    const query = {}
-    if (search) {
-      query.$or = [
-        { containerNo: { $regex: search, $options: 'i' } },
-        { shippingLine: { $regex: search, $options: 'i' } },
-        { location: { $regex: search, $options: 'i' } },
-      ]
-    } else if (locked === undefined || locked === '') {
-      query.locked = { $ne: true }
-    }
-    if (shippingLine) query.shippingLine = shippingLine
-    if (size) query.size = size
-    if (location) query.location = { $regex: location, $options: 'i' }
-    if (remark) query.remark = { $regex: remark, $options: 'i' }
-    if (locked === 'true') query.locked = true
-    else if (locked === 'false') query.locked = false
-    if (dateFrom || dateTo) {
-      query.createdAt = {}
-      if (dateFrom) query.createdAt.$gte = new Date(dateFrom)
-      if (dateTo) {
-        const end = new Date(dateTo)
-        end.setDate(end.getDate() + 1)
-        query.createdAt.$lt = end
-      }
-    }
-
-    const sortObj = {}
-    sortObj[sortKey] = sortDir
-
-    let depots
-    let total
+    let depots = []; let total = 0;
     if (mergeLocks) {
-      depots = await Depot.find(query).sort(sortObj).lean()
-      total = depots.length
+      let q = applyDepotFilters(sb.from("depots").select("*"), params).order(dbSortCol, { ascending: sortDir === 1 });
+      const { data, error } = await q; if (error) throw error;
+      depots = (data || []).map(mapDepot);
     } else {
-      const result = await Promise.all([
-        Depot.find(query).sort(sortObj).skip(skip).limit(limitNum).lean(),
-        Depot.countDocuments(query),
-      ])
-      depots = result[0]
-      total = result[1]
+      let q = applyDepotFilters(sb.from("depots").select("*", { count: "exact" }), params).order(dbSortCol, { ascending: sortDir === 1 }).range(skip, skip + limitNum - 1);
+      const { data, error, count } = await q; if (error) throw error;
+      depots = (data || []).map(mapDepot); total = count || 0;
     }
 
-    let lockItems = []
-    if (mergeLocks && locked !== 'false') {
-      const lockMatch = { type: 'depot' }
-      if (dateFrom || dateTo) {
-        lockMatch.date = {}
-        if (dateFrom) lockMatch.date.$gte = dateFrom
-        if (dateTo) lockMatch.date.$lte = dateTo
-      }
-
-      const itemMatch = {}
-      if (search) {
-        itemMatch.$or = [
-          { 'items.containerNo': { $regex: search, $options: 'i' } },
-          { 'items.shippingLine': { $regex: search, $options: 'i' } },
-          { 'items.location': { $regex: search, $options: 'i' } },
-        ]
-      }
-      if (shippingLine) itemMatch['items.shippingLine'] = { $regex: `^${escapeRegex(shippingLine)}$`, $options: 'i' }
-      if (size) itemMatch['items.size'] = { $regex: `^${escapeRegex(size)}$`, $options: 'i' }
-      if (location) itemMatch['items.location'] = { $regex: escapeRegex(location), $options: 'i' }
-      if (remark) itemMatch['items.remark'] = { $regex: escapeRegex(remark), $options: 'i' }
-
-      const pipeline = [
-        { $match: lockMatch },
-        { $unwind: '$items' },
-      ]
-      if (Object.keys(itemMatch).length) pipeline.push({ $match: itemMatch })
-      pipeline.push({
-        $project: {
-          _id: { $toString: '$items._id' },
-          lockId: { $toString: '$_id' },
-          containerNo: '$items.containerNo',
-          shippingLine: '$items.shippingLine',
-          size: '$items.size',
-          bay: '$items.bay',
-          location: '$items.location',
-          remark: '$items.remark',
-          locked: { $literal: true },
-          lockDate: '$date',
-          lockShift: '$shift',
-          _source: { $literal: 'lock' },
-          createdAt: { $toDate: '$date' },
-        },
-      })
-
-      const lockDocs = await ProductionLock.aggregate(pipeline).catch(() => [])
-      const seen = new Set()
-      lockItems = lockDocs.filter((item) => {
-        const key = `${item.containerNo}|${item.lockDate}`
-        if (seen.has(key)) return false
-        seen.add(key)
-        return true
-      })
-    }
-
-    let data
-    let finalTotal
+    const lockItems = mergeLocks && locked !== "false" ? await fetchLockItems(params) : [];
+    let data; let finalTotal;
     if (mergeLocks) {
-      const lockKeys = new Set(lockItems.map((item) => `${item.containerNo}|${item.lockDate}`))
-      const depotRows = depots
-        .filter((item) => !lockKeys.has(`${item.containerNo}|${toDateKey(item.createdAt)}`))
-        .map((item) => ({ ...item, _source: 'depot' }))
-      data = [...depotRows, ...lockItems]
+      const lockKeys = new Set(lockItems.map((item) => `${item.containerNo}|${item.lockDate}`));
+      const depotRows = depots.filter((item) => !lockKeys.has(`${item.containerNo}|${toDateKey(item.createdAt)}`)).map((item) => ({ ...item, _source: "depot" }));
+      data = [...depotRows, ...lockItems];
       data.sort((a, b) => {
-        const av = a[sortKey]
-        const bv = b[sortKey]
-        if (sortKey === 'createdAt') {
-          const at = av ? new Date(av).getTime() : 0
-          const bt = bv ? new Date(bv).getTime() : 0
-          return (at - bt) * sortDir
-        }
-        if (typeof av === 'string' && typeof bv === 'string') {
-          return av.localeCompare(bv, 'vi') * sortDir
-        }
-        if (av === bv) return 0
-        if (av == null) return 1 * sortDir
-        if (bv == null) return -1 * sortDir
-        return (av > bv ? 1 : -1) * sortDir
-      })
-      finalTotal = data.length
-      data = data.slice(skip, skip + limitNum)
+        const av = a[sortKey]; const bv = b[sortKey];
+        if (sortKey === "createdAt") return ((av ? new Date(av).getTime() : 0) - (bv ? new Date(bv).getTime() : 0)) * sortDir;
+        if (typeof av === "string" && typeof bv === "string") return av.localeCompare(bv, "vi") * sortDir;
+        if (av === bv) return 0; if (av == null) return 1 * sortDir; if (bv == null) return -1 * sortDir;
+        return (av > bv ? 1 : -1) * sortDir;
+      });
+      finalTotal = data.length;
+      data = data.slice(skip, skip + limitNum);
     } else {
-      data = depots.map((item) => ({ ...item, _source: 'depot' }))
-      finalTotal = total
+      data = depots.map((item) => ({ ...item, _source: "depot" }));
+      finalTotal = total;
     }
 
-    if (!req.user) {
-      data = data.map((item) => Object.fromEntries(
-        PUBLIC_FIELDS.filter((key) => key in item).map((key) => [key, item[key]])
-      ))
-    }
+    if (!req.user) data = data.map((item) => Object.fromEntries(PUBLIC_FIELDS.filter((k) => k in item).map((k) => [k, item[k]])));
+    res.json({ data, total: finalTotal, page: pageNum, totalPages: Math.ceil(finalTotal / limitNum) });
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-    res.json({
-      data,
-      total: finalTotal,
-      page: pageNum,
-      totalPages: Math.ceil(finalTotal / limitNum),
-    })
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
-
-router.get('/all', authMiddleware, async (req, res) => {
+router.get("/all", authMiddleware, async (req, res) => {
   try {
-    const { search, shippingLine, size, dateFrom, dateTo, location, remark, locked } = req.query
-    const query = {}
-    if (search) {
-      query.$or = [
-        { containerNo: { $regex: search, $options: 'i' } },
-        { shippingLine: { $regex: search, $options: 'i' } },
-      ]
-    } else if (locked === undefined || locked === '') {
-      query.locked = { $ne: true }
-    }
-    if (shippingLine) query.shippingLine = shippingLine
-    if (size) query.size = size
-    if (location) query.location = { $regex: location, $options: 'i' }
-    if (remark) query.remark = { $regex: remark, $options: 'i' }
-    if (locked === 'true') query.locked = true
-    else if (locked === 'false') query.locked = false
-    if (dateFrom || dateTo) {
-      query.createdAt = {}
-      if (dateFrom) query.createdAt.$gte = new Date(dateFrom)
-      if (dateTo) {
-        const end = new Date(dateTo)
-        end.setDate(end.getDate() + 1)
-        query.createdAt.$lt = end
-      }
-    }
-    const depots = await Depot.find(query).sort({ createdAt: -1 }).lean()
+    const params = { search: req.query.search, shippingLine: req.query.shippingLine, size: req.query.size, dateFrom: req.query.dateFrom, dateTo: req.query.dateTo, location: req.query.location, remark: req.query.remark, locked: req.query.locked };
+    const sb = assertSupabase();
+    let q = applyDepotFilters(sb.from("depots").select("*"), params).order("created_at", { ascending: false });
+    const { data, error } = await q; if (error) throw error;
+    res.json((data || []).map(mapDepot));
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-    res.json(depots)
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
-
-router.post('/by-nos', authMiddleware, async (req, res) => {
+router.post("/by-nos", authMiddleware, async (req, res) => {
   try {
-    const { containerNos } = req.body
-    if (!containerNos || !containerNos.length) {
-      return res.json([])
-    }
-    const depots = await Depot.find({
-      containerNo: { $in: containerNos.map(n => n.toUpperCase()) },
-    }).sort({ createdAt: -1 }).lean()
-    res.json(depots)
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
+    const { containerNos } = req.body;
+    if (!containerNos || !containerNos.length) return res.json([]);
+    const nos = containerNos.map((n) => String(n).toUpperCase());
+    const sb = assertSupabase();
+    const { data, error } = await sb.from("depots").select("*").in("container_no", nos).order("created_at", { ascending: false });
+    if (error) throw error;
+    res.json((data || []).map(mapDepot));
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-router.get('/frequencies', authMiddleware, async (req, res) => {
+router.get("/frequencies", authMiddleware, async (req, res) => {
   try {
-    const { search, shippingLine, size, dateFrom, dateTo, location, remark, locked } = req.query
-    const match = {}
+    const params = { search: req.query.search, shippingLine: req.query.shippingLine, size: req.query.size, dateFrom: req.query.dateFrom, dateTo: req.query.dateTo, location: req.query.location, remark: req.query.remark, locked: req.query.locked };
+    const sb = assertSupabase();
+    let q = applyDepotFilters(sb.from("depots").select("container_no"), params);
+    const { data, error } = await q; if (error) throw error;
+    const map = {};
+    for (const r of data || []) map[r.container_no] = (map[r.container_no] || 0) + 1;
+    res.json(map);
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-    if (search) {
-      match.$or = [
-        { containerNo: { $regex: search, $options: 'i' } },
-        { shippingLine: { $regex: search, $options: 'i' } },
-        { location: { $regex: search, $options: 'i' } },
-      ]
-    } else if (locked === undefined || locked === '') {
-      match.locked = { $ne: true }
-    }
-    if (shippingLine) match.shippingLine = shippingLine
-    if (size) match.size = size
-    if (location) match.location = { $regex: location, $options: 'i' }
-    if (remark) match.remark = { $regex: remark, $options: 'i' }
-    if (locked === 'true') match.locked = true
-    else if (locked === 'false') match.locked = false
-    if (dateFrom || dateTo) {
-      match.createdAt = {}
-      if (dateFrom) match.createdAt.$gte = new Date(dateFrom)
-      if (dateTo) {
-        const end = new Date(dateTo)
-        end.setDate(end.getDate() + 1)
-        match.createdAt.$lte = end
-      }
-    }
-
-    const pipeline = Object.keys(match).length
-      ? [{ $match: match }, { $group: { _id: '$containerNo', count: { $sum: 1 } } }]
-      : [{ $group: { _id: '$containerNo', count: { $sum: 1 } } }]
-    pipeline.push({ $sort: { count: -1 } })
-
-    const result = await Depot.aggregate(pipeline)
-    const map = {}
-    result.forEach(r => { map[r._id] = r.count })
-    res.json(map)
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
-
-router.get('/locations', authMiddleware, async (req, res) => {
+router.get("/locations", authMiddleware, async (req, res) => {
   try {
-    const result = await Depot.aggregate([
-      { $match: { location: { $ne: '' } } },
-      { $group: { _id: { containerNo: '$containerNo', location: '$location' } } },
-      { $group: { _id: '$_id.containerNo', locations: { $addToSet: '$_id.location' } } },
-    ])
-    const map = {}
-    result.forEach(r => { map[r._id] = r.locations })
-    res.json(map)
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
+    const sb = assertSupabase();
+    const { data, error } = await sb.from("depots").select("container_no,location").neq("location", "").not("location", "is", null);
+    if (error) throw error;
+    const map = {};
+    for (const r of data || []) { if (!r.container_no || !r.location) continue; (map[r.container_no] ||= new Set()).add(r.location); }
+    const out = {}; for (const [k,v] of Object.entries(map)) out[k] = [...v];
+    res.json(out);
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-router.get('/by-number/:containerNo', authMiddleware, async (req, res) => {
+router.get("/by-number/:containerNo", authMiddleware, async (req, res) => {
   try {
-    const depots = await Depot.find({
-      containerNo: { $regex: '^' + req.params.containerNo.toUpperCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&') },
-    }).sort({ createdAt: -1 }).limit(20)
-    res.json(depots)
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
+    const prefix = String(req.params.containerNo || "").toUpperCase();
+    const sb = assertSupabase();
+    const { data, error } = await sb.from("depots").select("*").ilike("container_no", `${escLike(prefix)}%`).order("created_at", { ascending: false }).limit(20);
+    if (error) throw error;
+    res.json((data || []).map(mapDepot));
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-router.get('/:id', authMiddleware, async (req, res) => {
+router.get("/:id", authMiddleware, async (req, res) => {
   try {
-    const depot = await Depot.findById(req.params.id)
-    if (!depot) return res.status(404).json({ message: 'Không tìm thấy' })
-    res.json(depot)
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
+    const sb = assertSupabase();
+    const { data, error } = await sb.from("depots").select("*").eq("id", req.params.id).maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ message: "Khong tim thay" });
+    res.json(mapDepot(data));
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-router.put('/:id', authMiddleware, async (req, res) => {
+router.put("/:id", authMiddleware, async (req, res) => {
   try {
-    const { containerNo, shippingLine, size, bay, location, remark, createdAt, hinhIn, hinhSC, folderIn, folderSC, folderSC2 } = req.body
-    const update = {}
-    if (containerNo !== undefined) update.containerNo = containerNo.toUpperCase()
-    if (shippingLine !== undefined) update.shippingLine = shippingLine
-    if (size !== undefined) update.size = size
-    if (bay !== undefined) update.bay = bay
-    if (location !== undefined) update.location = location
-    if (remark !== undefined) update.remark = remark
-    if (createdAt !== undefined) update.createdAt = createdAt
-    if (hinhIn !== undefined) update.hinhIn = hinhIn
-    if (hinhSC !== undefined) update.hinhSC = hinhSC
-    if (folderIn !== undefined) update.folderIn = folderIn
-    if (folderSC !== undefined) update.folderSC = folderSC
-    if (folderSC2 !== undefined) update.folderSC2 = folderSC2
+    const { containerNo, shippingLine, size, bay, location, remark, createdAt, hinhIn, hinhSC, folderIn, folderSC, folderSC2 } = req.body;
+    const update = {};
+    if (containerNo !== undefined) update.container_no = String(containerNo).toUpperCase();
+    if (shippingLine !== undefined) update.shipping_line = shippingLine;
+    if (size !== undefined) update.size = size;
+    if (bay !== undefined) update.bay = bay;
+    if (location !== undefined) update.location = location;
+    if (remark !== undefined) update.remark = remark;
+    if (createdAt !== undefined) update.created_at = new Date(createdAt).toISOString();
+    if (hinhIn !== undefined) update.hinh_in = !!hinhIn;
+    if (hinhSC !== undefined) update.hinh_sc = !!hinhSC;
+    if (folderIn !== undefined) update.folder_in = folderIn;
+    if (folderSC !== undefined) update.folder_sc = folderSC;
+    if (folderSC2 !== undefined) update.folder_sc2 = folderSC2;
+    const sb = assertSupabase();
+    const { data, error } = await sb.from("depots").update(update).eq("id", req.params.id).select().maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ message: "Khong tim thay" });
+    res.json(mapDepot(data));
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-    const depot = await Depot.findByIdAndUpdate(req.params.id, update, { new: true })
-    if (!depot) return res.status(404).json({ message: 'Không tìm thấy' })
-    res.json(depot)
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
-
-router.delete('/all', authMiddleware, roleMiddleware('Admin', 'Supervisor'), async (req, res) => {
+router.delete("/all", authMiddleware, roleMiddleware("Admin", "Supervisor"), async (req, res) => {
   try {
-    const result = await Depot.deleteMany({})
-    res.json({ message: `Đã xóa tất cả ${result.deletedCount} bản ghi` })
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
+    const sb = assertSupabase();
+    const { data, error } = await sb.from("depots").delete().neq("id", "").select("id");
+    if (error) throw error;
+    res.json({ message: `Da xoa tat ca ${(data || []).length} ban ghi` });
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-router.delete('/:id', authMiddleware, roleMiddleware('Admin', 'Supervisor'), async (req, res) => {
+router.delete("/:id", authMiddleware, roleMiddleware("Admin", "Supervisor"), async (req, res) => {
   try {
-    const depot = await Depot.findByIdAndDelete(req.params.id)
-    if (!depot) return res.status(404).json({ message: 'Không tìm thấy' })
-    res.json({ message: 'Đã xóa' })
-  } catch (err) {
-    res.status(500).json({ message: err.message })
-  }
-})
+    const sb = assertSupabase();
+    const { data, error } = await sb.from("depots").delete().eq("id", req.params.id).select("id").maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ message: "Khong tim thay" });
+    res.json({ message: "Da xoa" });
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
-export default router
+export default router;
