@@ -5,7 +5,6 @@ import { fileURLToPath } from "node:url";
 import express from "express";
 import cors from "cors";
 import bcrypt from "bcryptjs";
-import mongoose from "mongoose";
 import todoRoutes from "./routes/todos.js";
 import authRoutes from "./routes/auth.js";
 import containerRoutes from "./routes/containers.js";
@@ -26,7 +25,6 @@ if (!process.env.UV_THREADPOOL_SIZE) process.env.UV_THREADPOOL_SIZE = "64";
 
 const app = express();
 const PORT = process.env.PORT || 5000;
-const MONGO_URI = process.env.MONGO_URI || "mongodb://localhost:27017/get-image";
 
 app.use(cors());
 app.use(express.json({ limit: "50mb" }));
@@ -119,14 +117,10 @@ async function start() {
   try {
     assertSupabase();
     console.log("Supabase configured");
-    // Keep MongoDB connected during transition (backup/legacy) until user confirms OK.
-    if (MONGO_URI) {
-      mongoose.connect(MONGO_URI).then(() => console.log("MongoDB connected (legacy backup)")).catch((e) => console.warn("MongoDB not connected (legacy backup):", e.message));
-    }
     await seedAdmin();
     await seedSanLuongTabs();
     app.listen(PORT, () => {
-      console.log(`Server running on port ${PORT} (Supabase primary, MongoDB backup)`);
+      console.log(`Server running on port ${PORT} (Supabase)`);
     });
   } catch (err) {
     console.error("Startup error:", err.message);

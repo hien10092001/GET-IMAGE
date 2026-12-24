@@ -245,8 +245,10 @@ function App() {
                 onClick={handleBackup}
                 size="small"
                 className="shrink-0"
-                title="Backup dữ liệu"
-              />
+                title="Tải toàn bộ dữ liệu (Backup)"
+              >
+                {collapsed ? null : 'Backup'}
+              </Button>
             )}
             {user && <Button type="text" icon={<LogoutOutlined />} onClick={handleLogout} size="small" className="shrink-0" />}
           </div>

@@ -1,6 +1,7 @@
-﻿import { Router } from "express";
+import { Router } from "express";
 import { assertSupabase } from "../supabase.js";
 import { authMiddleware, roleMiddleware } from "../middleware/auth.js";
+import crypto from "node:crypto";
 
 const router = Router();
 router.use(authMiddleware, roleMiddleware("Admin"));
@@ -101,13 +102,14 @@ router.post("/", authMiddleware, async (req, res) => {
     const lockType = type || (depotIds?.length ? "depot" : "container");
     const sb = assertSupabase();
     const { data: existing } = await sb.from("production_locks").select("*").eq("date", date).eq("shift", shift).eq("type", lockType).maybeSingle();
+    const incoming = (items || []).map((it) => ({ ...it, _id: it._id || crypto.randomUUID() }));
     let lock;
     if (existing) {
-      const merged = mergeItems(existing.items || [], items || []);
+      const merged = mergeItems(existing.items || [], incoming);
       const { data, error } = await sb.from("production_locks").update({ items: merged, created_by: req.user.username }).eq("id", existing.id).select().single();
       if (error) throw error; lock = data;
     } else {
-      const { data, error } = await sb.from("production_locks").insert({ date, shift, type: lockType, created_by: req.user.username, items: items || [] }).select().single();
+      const { data, error } = await sb.from("production_locks").insert({ date, shift, type: lockType, created_by: req.user.username, items: incoming }).select().single();
       if (error) throw error; lock = data;
     }
     if (items && items.length) {
@@ -132,7 +134,8 @@ router.put("/:id/items", authMiddleware, async (req, res) => {
     const sb = assertSupabase();
     const { data: lock } = await sb.from("production_locks").select("*").eq("id", req.params.id).maybeSingle();
     if (!lock) return res.status(404).json({ message: "Khong tim thay lock" });
-    const merged = mergeItems(lock.items || [], items);
+    const normalized = (items || []).map((it) => ({ ...it, _id: it._id || crypto.randomUUID() }));
+    const merged = mergeItems(lock.items || [], normalized);
     const { data, error } = await sb.from("production_locks").update({ items: merged }).eq("id", lock.id).select().single();
     if (error) throw error;
     const containerNos = [...new Set(items.map((i) => i.containerNo).filter(Boolean))];
@@ -147,9 +150,21 @@ router.put("/:id/items/:itemId", authMiddleware, async (req, res) => {
     const sb = assertSupabase();
     const { data: lock } = await sb.from("production_locks").select("*").eq("id", req.params.id).maybeSingle();
     if (!lock) return res.status(404).json({ message: "Khong tim thay" });
-    const items = (lock.items || []).map((it) => (String(it._id) === String(req.params.itemId) ? { ...it, ...req.body } : it));
-    const found = (lock.items || []).some((it) => String(it._id) === String(req.params.itemId));
-    if (!found) return res.status(404).json({ message: "Khong tim thay" });
+
+    const items = (lock.items || []).map((it) => ({ ...it }));
+    let targetIdx = items.findIndex((it) => String(it._id) === String(req.params.itemId));
+    // Fallback for legacy items missing _id (match by current payload identity)
+    if (targetIdx < 0) {
+      const bodyCn = String(req.body?.containerNo || "").toUpperCase();
+      const bodySize = String(req.body?.size || "");
+      const bodyLine = String(req.body?.shippingLine || "");
+      targetIdx = items.findIndex((it) => !it._id && String(it.containerNo || "").toUpperCase() === bodyCn && String(it.size || "") === bodySize && String(it.shippingLine || "") === bodyLine);
+    }
+    if (targetIdx < 0) return res.status(404).json({ message: "Khong tim thay" });
+
+    const nextId = items[targetIdx]._id || String(req.params.itemId) || crypto.randomUUID();
+    items[targetIdx] = { ...items[targetIdx], ...req.body, _id: nextId };
+
     const { data, error } = await sb.from("production_locks").update({ items }).eq("id", lock.id).select().single();
     if (error) throw error;
     res.json(mapLock(data));
