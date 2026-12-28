@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
-import { Table, Button, Input, Select, AutoComplete, Space, Tag, Modal, Form, Row, Col, Card, DatePicker, Radio, Divider, Popconfirm, message, Tooltip, Upload, Tabs, Checkbox, Popover, Spin } from 'antd'
+import { Table, Button, Input, InputNumber, Select, AutoComplete, Space, Tag, Modal, Form, Row, Col, Card, DatePicker, Radio, Divider, Popconfirm, message, Tooltip, Upload, Tabs, Checkbox, Popover, Spin } from 'antd'
 import { DeleteOutlined, EditOutlined, ExportOutlined, EyeOutlined, LockOutlined, UploadOutlined, UnlockOutlined, SearchOutlined, CopyOutlined, CheckCircleOutlined, FilterOutlined, ContainerOutlined, ShopOutlined, FileExcelOutlined, DownloadOutlined, MailOutlined } from '@ant-design/icons'
 const XLSX = window.XLSX
 import dayjs from 'dayjs'
@@ -374,7 +374,7 @@ const resolveRecapSection = (remark, keywords) => {
   return { section, xuLi }
 }
 
-const RECAP_SIZE_OVERRIDES = {
+const DEFAULT_SIZE_OVERRIDES_CONTAINER = {
   '22G1': '20DC',
   '22G0': '20DC',
   '2200': '20DC',
@@ -387,9 +387,10 @@ const RECAP_SIZE_OVERRIDES = {
   '4530': '45RF',
 }
 
-const sizeGroupOf = (size) => {
+const sizeGroupOf = (size, type = 'container', extraMap = null) => {
   const s = String(size || '').toUpperCase().trim()
-  const override = RECAP_SIZE_OVERRIDES[s]
+  const map = (extraMap && typeof extraMap === 'object') ? extraMap : (DEFAULT_RECAP_RULES[type]?.sizeMap || {})
+  const override = map[s]
   if (override) return override
   if (s.startsWith('45')) return '45RF'
   if (s.startsWith('40')) return '40DC'
@@ -398,22 +399,101 @@ const sizeGroupOf = (size) => {
   return ''
 }
 
-const buildRecapData = (items, keywords) => {
+const RECAP_RULES_STORAGE_KEY = 'recapRulesConfig'
+
+const DEFAULT_RECAP_RULES = {
+  container: {
+    sizeMap: { '22G1': '20DC', '22G0': '20DC', '2200': '20DC', '2230': '22RF', '22RF': '22RF', '4500': '40DC', '45G1': '40DC', '45G0': '40DC', '45RF': '45RF', '4530': '45RF' },
+    noteRules: [
+      { keyword: 'DVS', note: 'DVS', match: 'exact' },
+    ],
+  },
+  depot: {
+    sizeMap: {},
+    noteRules: [],
+  },
+}
+
+const normalizeRecapRules = (raw) => {
+  const base = JSON.parse(JSON.stringify(DEFAULT_RECAP_RULES))
+  if (!raw || typeof raw !== 'object') return base
+  ;['container', 'depot'].forEach(type => {
+    const src = raw[type] && typeof raw[type] === 'object' ? raw[type] : {}
+    if (src.sizeMap && typeof src.sizeMap === 'object') {
+      Object.entries(src.sizeMap).forEach(([k, v]) => {
+        const key = String(k || '').toUpperCase().trim()
+        const val = String(v || '').toUpperCase().trim()
+        if (key && val) base[type].sizeMap[key] = val
+      })
+    }
+    if (Array.isArray(src.noteRules)) {
+      const rules = src.noteRules
+        .map(r => ({ keyword: String(r?.keyword || '').trim(), note: String(r?.note || '').trim(), match: r?.match === 'contains' ? 'contains' : 'exact' }))
+        .filter(r => r.keyword && r.note)
+      // keep defaults unless user explicitly provided (including empty to clear?) - if provided, use provided merged with defaults by keyword
+      if (src.noteRules.length >= 0) {
+        // merge: user rules override/add; keep defaults not overridden
+        const byKey = new Map()
+        base[type].noteRules.forEach(r => byKey.set(r.keyword.toUpperCase() + '|' + r.match, r))
+        rules.forEach(r => byKey.set(r.keyword.toUpperCase() + '|' + r.match, r))
+        base[type].noteRules = Array.from(byKey.values())
+        // if user passed empty array explicitly, respect it
+        if (src.noteRules.length === 0) base[type].noteRules = []
+        else base[type].noteRules = rules
+      }
+    }
+  })
+  return base
+}
+
+const loadRecapRules = () => {
+  try {
+    const raw = localStorage.getItem(RECAP_RULES_STORAGE_KEY)
+    const parsed = raw ? JSON.parse(raw) : null
+    return normalizeRecapRules(parsed)
+  } catch {
+    return normalizeRecapRules(null)
+  }
+}
+
+const saveRecapRules = (data) => {
+  try { localStorage.setItem(RECAP_RULES_STORAGE_KEY, JSON.stringify(data || {})) } catch { /* ignore */ }
+}
+
+const buildRecapData = (items, keywords, rules = null, type = 'container') => {
   const bucket = {}
   const lines = {}
+  const cfg = rules?.[type] || DEFAULT_RECAP_RULES[type] || DEFAULT_RECAP_RULES.container
+  const noteRules = Array.isArray(cfg.noteRules) ? cfg.noteRules : []
   items.forEach(i => {
     const remark = i.remark || ''
     const { section, xuLi } = resolveRecapSection(remark, keywords)
     const line = resolveRecapLine(i, remark)
-    const grp = sizeGroupOf(i.size)
+    const grp = sizeGroupOf(i.size, type, cfg.sizeMap)
     if (!line || !grp) return
     if (!lines[section]) lines[section] = []
     if (!lines[section].includes(line)) lines[section].push(line)
     const k = `${section}|${line}`
-    if (!bucket[k]) bucket[k] = { counts: { '20DC': 0, '22RF': 0, '40DC': 0, '45RF': 0 }, xuLi: 0 }
+    if (!bucket[k]) bucket[k] = { counts: { '20DC': 0, '22RF': 0, '40DC': 0, '45RF': 0 }, xuLi: 0, notes: {} }
     bucket[k].counts[grp] += 1
     if (xuLi) bucket[k].xuLi += 1
+    const remNorm = normalizeForMatch(remark)
+    noteRules.forEach(rule => {
+      const kw = normalizeForMatch(rule.keyword)
+      if (!kw) return
+      const matched = rule.match === 'contains' ? remNorm.includes(kw) : remNorm === kw
+      if (matched) {
+        const noteKey = String(rule.note || rule.keyword).trim().toUpperCase()
+        bucket[k].notes[noteKey] = (bucket[k].notes[noteKey] || 0) + 1
+      }
+    })
   })
+
+  Object.values(bucket).forEach(entry => {
+    RECAP_SIZE_COLS.forEach(g => { if (entry.counts[g] < 0) entry.counts[g] = 0 })
+    if (entry.xuLi < 0) entry.xuLi = 0
+  })
+
   return { bucket, lines }
 }
 
@@ -429,8 +509,11 @@ const findDepotPersonnelRow = (aoa) => {
   return aoa.length
 }
 
-const depotSizeGroupOf = (size) => {
+const depotSizeGroupOf = (size, extraMap = null) => {
   const s = String(size || '').toUpperCase().trim()
+  const map = (extraMap && typeof extraMap === 'object') ? extraMap : {}
+  const override = map[s]
+  if (override) return override
   const isRf = s.includes('RF') || /R\d/.test(s) || s.endsWith('30')
   if (s.startsWith('2')) return isRf ? '20RF' : '20DC'
   if (s.startsWith('4')) return isRf ? '40RF' : '40DC'
@@ -445,13 +528,14 @@ const resolveDepotSection = (remark, keywords) => {
   return 'SURVEY'
 }
 
-const buildDepotRecapData = (items, keywords) => {
+const buildDepotRecapData = (items, keywords, rules = null, type = 'depot') => {
   const bucket = {}
   const lines = {}
+  const cfg = rules?.[type] || DEFAULT_RECAP_RULES[type] || DEFAULT_RECAP_RULES.depot
   items.forEach(i => {
     const remark = i.remark || ''
     const line = String(i.shippingLine || '').toUpperCase().trim()
-    const grp = depotSizeGroupOf(i.size)
+    const grp = depotSizeGroupOf(i.size, cfg.sizeMap)
     if (!line || !grp) return
     const section = resolveDepotSection(remark, keywords)
     if (!lines[section]) lines[section] = []
@@ -460,6 +544,13 @@ const buildDepotRecapData = (items, keywords) => {
     if (!bucket[k]) bucket[k] = Object.fromEntries(DEPOT_SIZE_COLS.map(g => [g, 0]))
     bucket[k][grp] += 1
   })
+
+
+
+  Object.values(bucket).forEach(entry => {
+    DEPOT_SIZE_COLS.forEach(g => { if (entry[g] < 0) entry[g] = 0 })
+  })
+
   return { bucket, lines }
 }
 
@@ -502,12 +593,12 @@ const insertSheetRows = (ws, at, count) => {
   }
 }
 
-const addMissingRecapLines = (ws, aoa, titleRows, shiftData, keywords) => {
+const addMissingRecapLines = (ws, aoa, titleRows, shiftData, keywords, recapRules, lockType) => {
   for (let bi = titleRows.length - 1; bi >= 0; bi--) {
     const start = titleRows[bi]
     const end = bi < titleRows.length - 1 ? titleRows[bi + 1] - 1 : aoa.length - 1
     const items = shiftData[bi]?.items || shiftData[0]?.items || []
-    const { lines } = buildRecapData(items, keywords)
+    const { lines } = buildRecapData(items, keywords, recapRules, lockType)
     for (let R = end; R >= start; R--) {
       const label = String(aoa[R]?.[0] || '').trim().toUpperCase()
       if (!RECAP_SECTIONS.includes(label)) continue
@@ -658,6 +749,10 @@ function LockProduction() {
   const emailTemplates = emailTemplatesByType[lockType] || emailTemplatesByType.container
   const emailAttachmentKeys = EMAIL_ATTACHMENT_KEYS
   const [fileFillCounts, setFileFillCounts] = useState({ sang: null, toi: null })
+  const [recapRulesOpen, setRecapRulesOpen] = useState(false)
+  const [recapRules, setRecapRules] = useState(() => loadRecapRules())
+  const [recapRulesDraft, setRecapRulesDraft] = useState(() => loadRecapRules())
+
   const [selectedExportFields, setSelectedExportFields] = useState({
     containerNo: true,
     shippingLine: false,
@@ -898,6 +993,71 @@ function LockProduction() {
     })
   }
 
+  const openRecapRulesModal = () => {
+    setRecapRulesDraft(JSON.parse(JSON.stringify(recapRules)))
+    setRecapRulesOpen(true)
+  }
+
+  const saveRecapRulesConfig = () => {
+    const cleaned = normalizeRecapRules(recapRulesDraft)
+    setRecapRules(cleaned)
+    saveRecapRules(cleaned)
+    setRecapRulesOpen(false)
+    message.success('Đã lưu cấu hình quy tắc RECAP')
+  }
+
+  const addSizeMapRow = (type) => {
+    setRecapRulesDraft(prev => {
+      const next = JSON.parse(JSON.stringify(prev))
+      next[type].sizeMap[''] = '20DC'
+      return next
+    })
+  }
+
+  const updateSizeMapRow = (type, oldKey, newKey, newVal) => {
+    setRecapRulesDraft(prev => {
+      const next = JSON.parse(JSON.stringify(prev))
+      const map = next[type].sizeMap || {}
+      const entries = Object.entries(map)
+      const idx = entries.findIndex(([k]) => k === oldKey)
+      if (idx >= 0) entries[idx] = [String(newKey || '').toUpperCase().trim(), String(newVal || '').toUpperCase().trim()]
+      next[type].sizeMap = Object.fromEntries(entries.filter(([k, v]) => k || v))
+      return next
+    })
+  }
+
+  const removeSizeMapRow = (type, key) => {
+    setRecapRulesDraft(prev => {
+      const next = JSON.parse(JSON.stringify(prev))
+      delete next[type].sizeMap[key]
+      return next
+    })
+  }
+
+  const addNoteRuleRow = (type) => {
+    setRecapRulesDraft(prev => {
+      const next = JSON.parse(JSON.stringify(prev))
+      next[type].noteRules.push({ keyword: '', note: '', match: 'exact' })
+      return next
+    })
+  }
+
+  const updateNoteRuleRow = (type, index, field, value) => {
+    setRecapRulesDraft(prev => {
+      const next = JSON.parse(JSON.stringify(prev))
+      next[type].noteRules[index] = { ...next[type].noteRules[index], [field]: value }
+      return next
+    })
+  }
+
+  const removeNoteRuleRow = (type, index) => {
+    setRecapRulesDraft(prev => {
+      const next = JSON.parse(JSON.stringify(prev))
+      next[type].noteRules.splice(index, 1)
+      return next
+    })
+  }
+
   const fetchClassifyInfo = async () => {
     const clsRes = await api.get('/classification').catch(() => ({ data: {} }))
     return {
@@ -921,7 +1081,7 @@ function LockProduction() {
         break
       }
     }
-    const { bucket } = buildRecapData(items, keywords)
+    const { bucket } = buildRecapData(items, keywords, recapRules, lockType)
     const sizeColTotals = { '20DC': 0, '22RF': 0, '40DC': 0, '45RF': 0 }
     for (let R = startRow; R <= endRow; R++) {
       const label = String(aoa[R]?.[0] || '').trim().toUpperCase()
@@ -956,14 +1116,20 @@ function LockProduction() {
           if (entry && upper !== 'GDL') sizeColTotals[g] += entry.counts[g]
         })
         const rAddr = XLSX.utils.encode_cell({ r: R2, c: remarkCol })
-        const rv = entry && entry.xuLi ? `${entry.xuLi} XU LI` : ''
-        ws[rAddr] = { t: 's', v: rv }
+        const parts = []
+        if (entry?.xuLi) parts.push(`${entry.xuLi} XU LI`)
+        if (entry?.notes) {
+          Object.entries(entry.notes).forEach(([note, count]) => {
+            if (count > 0) parts.push(`${count} ${note}`)
+          })
+        }
+        ws[rAddr] = { t: 's', v: parts.join(', ') }
       }
     }
   }
 
   const addMissingDepotLines = (ws, aoa, items, keywords) => {
-    const { lines } = buildDepotRecapData(items, keywords)
+    const { lines } = buildDepotRecapData(items, keywords, recapRules, 'depot')
     const personnelRow = findDepotPersonnelRow(aoa)
     const sectionRows = []
     aoa.forEach((r, i) => {
@@ -1038,7 +1204,7 @@ function LockProduction() {
     addMissingDepotLines(ws, aoa, items, keywords)
     aoa = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' })
 
-    const { bucket } = buildDepotRecapData(items, keywords)
+    const { bucket } = buildDepotRecapData(items, keywords, recapRules, 'depot')
     const totals = Object.fromEntries(DEPOT_SIZE_COLS.map(g => [g, 0]))
     const personnelRow = findDepotPersonnelRow(aoa)
 
@@ -1176,7 +1342,7 @@ function LockProduction() {
         { items: sang, timeLabel: 'TỪ 06H00' },
         { items: toi, timeLabel: 'TỪ 18H00' },
       ]
-      addMissingRecapLines(ws, aoa, titleRows, shiftData, keywords)
+      addMissingRecapLines(ws, aoa, titleRows, shiftData, keywords, recapRules, lockType)
       aoa = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' })
       titleRows = findTitleRows()
       const headerRows = new Set()
@@ -2563,6 +2729,11 @@ function LockProduction() {
                         <Button icon={<ExportOutlined />} onClick={() => openFileDownload(file)}>
                           Tải file gốc
                         </Button>
+                        {file.name.includes('RECAP') && (
+                          <Button onClick={openRecapRulesModal}>
+                            Cấu hình quy tắc RECAP
+                          </Button>
+                        )}
                         <Button icon={<MailOutlined />} onClick={() => openEmailModal(file)}>
                           Gửi email tự động
                         </Button>
@@ -2656,6 +2827,104 @@ function LockProduction() {
             File đính kèm (cả 2 file): <b>{emailAttachmentKeys.map((key) => getEmailFile(key)?.name.replace(/\d{2}\.\d{2}/, fileViewDate)).filter(Boolean).join(', ')}</b>
           </div>
         </Form>
+      </Modal>
+
+      <Modal
+        title={`Cấu hình quy tắc RECAP - ${lockType === 'depot' ? 'Depot' : 'Cảng'}`}
+        open={recapRulesOpen}
+        onCancel={() => setRecapRulesOpen(false)}
+        onOk={saveRecapRulesConfig}
+        okText="Lưu cấu hình"
+        cancelText="Hủy"
+        width={900}
+      >
+        <div className="text-sm text-gray-500 mb-3">
+          Cấu hình cách RECAP tự tính số lượng từ phiếu sản lượng. Ví dụ: size <b>22G1</b> → tính vào <b>20DC</b>; ghi chú chứa/đúng <b>DVS</b> → ghi note <b>DVS</b>.
+        </div>
+        <Tabs
+          items={[
+            {
+              key: 'size',
+              label: 'Quy tắc SIZE',
+              children: (
+                <>
+                  <div className="mb-2 flex justify-between items-center">
+                    <span className="text-gray-500 text-sm">Map mã size thực tế về cột size trong RECAP.</span>
+                    <Button size="small" onClick={() => addSizeMapRow(lockType)}>+ Thêm dòng</Button>
+                  </div>
+                  <Table
+                    size="small"
+                    rowKey={(r) => r.key}
+                    pagination={false}
+                    dataSource={Object.entries(recapRulesDraft?.[lockType]?.sizeMap || {}).map(([k, v], idx) => ({ key: `${k}__${idx}`, sizeCode: k, group: v }))}
+                    columns={[
+                      {
+                        title: 'Mã size (từ dữ liệu)', dataIndex: 'sizeCode', width: 220,
+                        render: (v, r) => <Input size="small" value={v} placeholder="VD: 22G1" onChange={e => updateSizeMapRow(lockType, r.sizeCode, e.target.value, r.group)} />,
+                      },
+                      {
+                        title: 'Tính vào cột', dataIndex: 'group', width: 180,
+                        render: (v, r) => (
+                          <Select
+                            size="small"
+                            value={v}
+                            style={{ width: 140 }}
+                            onChange={(val) => updateSizeMapRow(lockType, r.sizeCode, r.sizeCode, val)}
+                            options={(lockType === 'depot' ? DEPOT_SIZE_COLS : RECAP_SIZE_COLS).map(x => ({ value: x, label: x }))}
+                          />
+                        ),
+                      },
+                      {
+                        title: '', key: 'action', width: 70,
+                        render: (_, r) => <Button danger size="small" type="text" onClick={() => removeSizeMapRow(lockType, r.sizeCode)}>Xóa</Button>,
+                      },
+                    ]}
+                  />
+                </>
+              ),
+            },
+            {
+              key: 'note',
+              label: 'Quy tắc GHI CHÚ / NOTE',
+              children: (
+                <>
+                  <div className="mb-2 flex justify-between items-center">
+                    <span className="text-gray-500 text-sm">Khi ghi chú khớp từ khóa, sẽ cộng note vào cột ghi chú của RECAP (vd: DVS → "1 DVS").</span>
+                    <Button size="small" onClick={() => addNoteRuleRow(lockType)}>+ Thêm dòng</Button>
+                  </div>
+                  <Table
+                    size="small"
+                    rowKey={(_, idx) => idx}
+                    pagination={false}
+                    dataSource={(recapRulesDraft?.[lockType]?.noteRules || []).map((r, idx) => ({ ...r, _idx: idx }))}
+                    columns={[
+                      {
+                        title: 'Từ khóa trong ghi chú', dataIndex: 'keyword', width: 220,
+                        render: (v, r) => <Input size="small" value={v} placeholder="VD: DVS" onChange={e => updateNoteRuleRow(lockType, r._idx, 'keyword', e.target.value)} />,
+                      },
+                      {
+                        title: 'Kiểu khớp', dataIndex: 'match', width: 140,
+                        render: (v, r) => (
+                          <Select size="small" value={v || 'exact'} style={{ width: 130 }} onChange={(val) => updateNoteRuleRow(lockType, r._idx, 'match', val)}
+                            options={[{ value: 'exact', label: 'Đúng chính xác' }, { value: 'contains', label: 'Có chứa' }]} />
+                        ),
+                      },
+                      {
+                        title: 'Note ghi ra RECAP', dataIndex: 'note', width: 180,
+                        render: (v, r) => <Input size="small" value={v} placeholder="VD: DVS" onChange={e => updateNoteRuleRow(lockType, r._idx, 'note', e.target.value)} />,
+                      },
+                      {
+                        title: '', key: 'action', width: 70,
+                        render: (_, r) => <Button danger size="small" type="text" onClick={() => removeNoteRuleRow(lockType, r._idx)}>Xóa</Button>,
+                      },
+                    ]}
+                  />
+                  <div className="text-xs text-gray-400 mt-2">Ghi chú "XU LI" vẫn được tính tự động theo cấu hình phân loại (DSC/VS/Xử lí) hiện có.</div>
+                </>
+              ),
+            },
+          ]}
+        />
       </Modal>
 
       <Modal

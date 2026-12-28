@@ -518,6 +518,7 @@ function SanLuongHT() {
   const [previewFileName, setPreviewFileName] = useState('')
   const [previewSaving, setPreviewSaving] = useState(false)
   const [previewItKey, setPreviewItKey] = useState(null)
+  const [previewItField, setPreviewItField] = useState('chiTietSc')
   const [previewItChecks, setPreviewItChecks] = useState({})
   const [previewMoneyTarget, setPreviewMoneyTarget] = useState('tienApr') // tienApr | tienHt | none
   const [previewDetailTarget, setPreviewDetailTarget] = useState('chiTietBg') // chiTietBg | chiTietSc | none
@@ -867,17 +868,21 @@ function SanLuongHT() {
   const previewItRow = previewRows.find(r => r._key === previewItKey)
   const previewItSubs = previewItRow?.subs?.length ? previewItRow.subs : []
 
-  const openPreviewIt = (row) => {
+  const openPreviewIt = (row, field = 'chiTietSc') => {
     if (!row?.subs?.length) return
     setPreviewItKey(row._key)
+    setPreviewItField(field)
     setPreviewItChecks(row.itChecks || {})
   }
 
   const applyPreviewIt = () => {
     if (previewItRow?.subs?.length) {
+      const line = estRowLineText({ subs: previewItRow.subs, itChecks: previewItChecks })
+      const field = previewItField === 'chiTietBg' ? 'chiTietBg' : 'chiTietSc'
       updatePreviewRow(previewItKey, {
         itChecks: previewItChecks,
-        chiTietBg: estRowLineText({ subs: previewItRow.subs, itChecks: previewItChecks }),
+        [field]: line,
+        estDetail: line,
       })
     }
     setPreviewItKey(null)
@@ -1034,7 +1039,7 @@ function SanLuongHT() {
               type="link"
               size="small"
               icon={<TranslationOutlined />}
-              onClick={() => openPreviewIt(row)}
+              onClick={() => openPreviewIt(row, 'chiTietSc')}
               style={{ padding: 0, height: 'auto', alignSelf: 'flex-start' }}
             >
               Chọn IT ({row.subs.length})
@@ -1044,9 +1049,22 @@ function SanLuongHT() {
       ),
     },
     {
-      title: 'CHI TIẾT BG', dataIndex: 'chiTietBg', key: 'chiTietBg', width: 260,
+      title: 'CHI TIẾT BG', dataIndex: 'chiTietBg', key: 'chiTietBg', width: 360,
       render: (v, row) => (
-        <Input size="small" value={v} onChange={e => updatePreviewRow(row._key, { chiTietBg: e.target.value })} />
+        <Space direction="vertical" size={2} style={{ width: '100%' }}>
+          <Input size="small" value={v} onChange={e => updatePreviewRow(row._key, { chiTietBg: e.target.value })} />
+          {row.subs?.length ? (
+            <Button
+              type="link"
+              size="small"
+              icon={<TranslationOutlined />}
+              onClick={() => openPreviewIt(row, 'chiTietBg')}
+              style={{ padding: 0, height: 'auto', alignSelf: 'flex-start' }}
+            >
+              Chọn IT ({row.subs.length})
+            </Button>
+          ) : null}
+        </Space>
       ),
     },
     {
@@ -2753,7 +2771,7 @@ const normalizeSitHistoryRows = (rows) => (Array.isArray(rows) ? rows : []).map(
               setPreviewRows(prev => prev.map(r => {
                 if (!selected.has(r._key)) return r
                 const money = String(r.subTotal ?? r.tienApr ?? r.tienHt ?? '').trim()
-                const detail = String(r.estDetail ?? r.chiTietBg ?? r.chiTietSc ?? '').trim()
+                const detail = String((r.subs?.length ? estRowLineText(r) : (r.estDetail || r.chiTietSc || r.chiTietBg)) || '').trim()
                 return {
                   ...r,
                   tienApr: previewMoneyTarget === 'tienApr' ? money : (previewMoneyTarget === 'none' ? '' : (r.tienApr || '')),
