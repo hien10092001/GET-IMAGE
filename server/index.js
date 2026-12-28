@@ -19,6 +19,7 @@ import backupRoutes from "./routes/backup.js";
 import emailRoutes from "./routes/email.js";
 import referenceRoutes from "./routes/references.js";
 import publicImageRoutes from "./routes/publicImages.js";
+import hinhDanNocRoutes from "./routes/hinhDanNoc.js";
 import { assertSupabase } from "./supabase.js";
 
 if (!process.env.UV_THREADPOOL_SIZE) process.env.UV_THREADPOOL_SIZE = "64";
@@ -43,6 +44,7 @@ app.use("/api/backup", backupRoutes);
 app.use("/api/email", emailRoutes);
 app.use("/api/references", referenceRoutes);
 app.use("/api/public-images", publicImageRoutes);
+app.use("/api/hinh-dan-noc", hinhDanNocRoutes);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const distPath = path.resolve(__dirname, "../dist");

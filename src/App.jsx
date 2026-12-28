@@ -9,6 +9,7 @@ import api from './services/api'
 import './App.css'
 
 const EstTranslator = lazy(() => import('./pages/EstTranslator'))
+const HinhDanNoc = lazy(() => import('./pages/HinhDanNoc'))
 
 const { Dragger } = Upload
 const { Title, Text } = Typography
@@ -65,6 +66,7 @@ function App() {
     slscpad: '#fa8c16',
     est: '#2f54eb',
     depots: '#722ed1',
+    hinhdannoc: '#fa541c',
   }
 
   const containerGroupKey = 'containers-group'
@@ -148,6 +150,7 @@ function App() {
         { key: 'sanluong', icon: <LockOutlined style={{ color: tabColors.sanluong }} />, label: <span style={{ color: activeTab === 'sanluong' ? tabColors.sanluong : undefined }}>Sản lượng</span> },
         { key: 'sanluonght', icon: <FileExcelOutlined style={{ color: tabColors.sanluonght }} />, label: <span style={{ color: activeTab === 'sanluonght' ? tabColors.sanluonght : undefined }}>Sản lượng HT</span> },
         { key: 'slscpad', icon: <DollarOutlined style={{ color: tabColors.slscpad }} />, label: <span style={{ color: activeTab === 'slscpad' ? tabColors.slscpad : undefined }}>SL SC PAD</span> },
+        { key: 'hinhdannoc', icon: <FileImageOutlined style={{ color: tabColors.hinhdannoc }} />, label: <span style={{ color: activeTab === 'hinhdannoc' ? tabColors.hinhdannoc : undefined }}>HÌNH DÁN NÓC</span> },
       ]
     },  
   ]
@@ -261,6 +264,11 @@ function App() {
             {activeTab === 'rename' && <RenameSubdirs />}
             {(activeTab === 'containers' || activeTab === 'depots' || activeTab === 'sanluong' || activeTab === 'sanluonght' || activeTab === 'slscpad') && (
               <ProtectedPages activeTab={activeTab} user={user} onLogin={handleLogin} />
+            )}
+            {activeTab === 'hinhdannoc' && (
+              <Suspense fallback={<div className="p-8 text-center text-gray-400">Loading...</div>}>
+                <HinhDanNoc />
+              </Suspense>
             )}
             {activeTab === 'est' && (
               <Suspense fallback={<div className="p-8 text-center text-gray-400">Loading...</div>}>
