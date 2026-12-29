@@ -1,11 +1,86 @@
 import { useState, useEffect, useRef } from 'react'
-import { Table, Button, Input, Space, Tag, Modal, Form, Row, Col, Card, DatePicker, Select, Popconfirm, message, Tooltip, Image, Alert } from 'antd'
-import { PlusOutlined, SearchOutlined, DeleteOutlined, EditOutlined, EyeOutlined, LockOutlined, UnlockOutlined, UploadOutlined, DownloadOutlined, ReloadOutlined, FileImageOutlined, CalendarOutlined } from '@ant-design/icons'
+import { Table, Button, Input, Space, Tag, Modal, Form, Row, Col, Card, DatePicker, Select, Popconfirm, message, Tooltip, Image as AntImage, Alert } from 'antd'
+import { PlusOutlined, SearchOutlined, DeleteOutlined, EditOutlined, EyeOutlined, LockOutlined, UnlockOutlined, UploadOutlined, DownloadOutlined, ReloadOutlined, FileImageOutlined, CalendarOutlined, CopyOutlined, InboxOutlined, CloseOutlined, CheckCircleOutlined, CloseCircleOutlined, WarningOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import api from '../services/api'
+import migrationSql from '../../supabase/hinh_dan_noc.sql?raw'
 
 const ACCEPT_IMAGE = 'image/jpeg,image/png,image/webp,image/gif,image/bmp'
 const ALLOWED_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp'])
+const CONTAINER_LETTER_VALUES = {
+  A: 10, B: 12, C: 13, D: 14, E: 15, F: 16, G: 17, H: 18, I: 19,
+  J: 20, K: 21, L: 23, M: 24, N: 25, O: 26, P: 27, Q: 28, R: 29,
+  S: 30, T: 31, U: 32, V: 34, W: 35, X: 36, Y: 37, Z: 38,
+}
+
+// Kiểm tra số container theo chuẩn ISO 6346 (kèm chữ số kiểm tra)
+function validateContainerNo(raw) {
+  const v = String(raw || '').toUpperCase().replace(/\s+/g, '')
+  if (!v) return { ok: false, value: v, message: 'Nhập số container' }
+  if (v.length !== 11) return { ok: false, value: v, message: `Số container phải đúng 11 ký tự (hiện tại ${v.length})` }
+  if (!/^[A-Z]{4}/.test(v)) return { ok: false, value: v, message: '4 ký tự đầu phải là chữ cái' }
+  if (!/[UJZ]/.test(v[3])) return { ok: false, value: v, message: 'Ký tự thứ 4 phải là U, J hoặc Z (mã loại thiết bị)' }
+  if (!/^[A-Z]{4}\d{7}$/.test(v)) return { ok: false, value: v, message: '7 ký tự cuối phải là chữ số (6 số séri + 1 số kiểm tra)' }
+  let sum = 0
+  for (let i = 0; i < 10; i++) {
+    const ch = v[i]
+    sum += (CONTAINER_LETTER_VALUES[ch] !== undefined ? CONTAINER_LETTER_VALUES[ch] : Number(ch)) * (2 ** i)
+  }
+  const expected = (sum % 11) % 10
+  if (Number(v[10]) !== expected) {
+    const suggestion = `${v.slice(0, 10)}${expected}`
+    return { ok: false, value: v, expected, suggestion, message: `Sai chữ số kiểm tra: chữ số cuối phải là ${expected} → ${suggestion}` }
+  }
+  return { ok: true, value: v, message: 'Số container đúng chuẩn ISO 6346', owner: v.slice(0, 3), category: v[3], serial: v.slice(4, 10), checkDigit: Number(v[10]) }
+}
+const SUPABASE_SQL_EDITOR_URL = (() => {
+  const m = /https:\/\/([a-z0-9]+)\.supabase\.co/i.exec(import.meta.env.VITE_SUPABASE_URL || '')
+  const ref = m?.[1] || 'qxmotakknndbvnvjwllf'
+  return `https://supabase.com/dashboard/project/${ref}/sql/new`
+})()
+
+function getErrorMessage(err, fallback) {
+  const status = err?.response?.status
+  const data = err?.response?.data
+  if (data?.code === 'MISSING_TABLE') return data.message
+  if (typeof data?.message === 'string' && data.message) return data.message
+  if (status === 404) return 'Không tìm thấy API Hình dán nóc (404). Hãy khởi động lại server backend (npm run dev) rồi thử lại.'
+  if (!err?.response) return 'Không kết nối được server backend. Hãy kiểm tra server đang chạy (npm run dev).'
+  return fallback
+}
+
+async function copyTextToClipboard(text) {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text)
+    return
+  }
+  const ta = document.createElement('textarea')
+  ta.value = text
+  ta.style.position = 'fixed'
+  ta.style.opacity = '0'
+  document.body.appendChild(ta)
+  ta.select()
+  document.execCommand('copy')
+  ta.remove()
+}
+
+function buildPendingFiles(fileList, fromPaste = false) {
+  const valid = []
+  const invalid = []
+  Array.from(fileList || []).forEach((f, idx) => {
+    if (f && ALLOWED_MIMES.has(f.type)) {
+      let file = f
+      if (fromPaste || !f.name || f.name === 'image.png') {
+        const ext = (f.type.split('/')[1] || 'png').replace('jpeg', 'jpg')
+        file = new File([f], `dan-noc-${dayjs().format('HHmmss')}-${Date.now() % 100000}-${idx + 1}.${ext}`, { type: f.type })
+      }
+      valid.push({ uid: `${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 7)}`, file, previewUrl: URL.createObjectURL(file) })
+    } else {
+      invalid.push(f?.name || 'file')
+    }
+  })
+  return { valid, invalid }
+}
 
 function compressImageFile(file) {
   return new Promise((resolve, reject) => {
@@ -17,27 +92,32 @@ function compressImageFile(file) {
     reader.onload = () => {
       const src = String(reader.result || '')
       const dataUrl = src.includes(',') ? src.slice(src.indexOf(',') + 1) : src
-      if (file.size <= 1200 * 1024) {
+      const needCompress = file.type !== 'image/gif' && (file.size > 250 * 1024 || file.type !== 'image/jpeg')
+      if (!needCompress) {
         return resolve({ fileName: file.name, mimeType: file.type, data: dataUrl })
       }
-      const img = new Image()
-      img.onerror = () => reject(new Error(`Không xử lý được ${file.name}`))
+      const img = new window.Image()
+      img.onerror = () => resolve({ fileName: file.name, mimeType: file.type, data: dataUrl })
       img.onload = () => {
-        const MAX = 1600
-        let width = img.width
-        let height = img.height
-        if (width > MAX || height > MAX) {
-          const ratio = Math.min(MAX / width, MAX / height)
-          width = Math.round(width * ratio)
-          height = Math.round(height * ratio)
+        try {
+          const MAX = 1600
+          let width = img.width
+          let height = img.height
+          if (width > MAX || height > MAX) {
+            const ratio = Math.min(MAX / width, MAX / height)
+            width = Math.round(width * ratio)
+            height = Math.round(height * ratio)
+          }
+          const canvas = document.createElement('canvas')
+          canvas.width = width
+          canvas.height = height
+          canvas.getContext('2d').drawImage(img, 0, 0, width, height)
+          const out = canvas.toDataURL('image/jpeg', 0.78)
+          const baseName = file.name.replace(/\.[^.]+$/, '') + '.jpg'
+          resolve({ fileName: baseName, mimeType: 'image/jpeg', data: out.slice(out.indexOf(',') + 1) })
+        } catch {
+          resolve({ fileName: file.name, mimeType: file.type, data: dataUrl })
         }
-        const canvas = document.createElement('canvas')
-        canvas.width = width
-        canvas.height = height
-        canvas.getContext('2d').drawImage(img, 0, 0, width, height)
-        const out = canvas.toDataURL('image/jpeg', 0.82)
-        const baseName = file.name.replace(/\.[^.]+$/, '') + '.jpg'
-        resolve({ fileName: baseName, mimeType: 'image/jpeg', data: out.slice(out.indexOf(',') + 1) })
       }
       img.src = src
     }
@@ -45,10 +125,15 @@ function compressImageFile(file) {
   })
 }
 
+const SAVING_MESSAGE_KEY = 'hinh-dan-noc-saving'
+const showSavingProgress = (content) => message.open({ key: SAVING_MESSAGE_KEY, type: 'loading', content, duration: 0 })
+const clearSavingProgress = () => message.destroy(SAVING_MESSAGE_KEY)
+
 function HinhDanNoc() {
   const [items, setItems] = useState([])
   const [periods, setPeriods] = useState([])
   const [loading, setLoading] = useState(false)
+  const [loadError, setLoadError] = useState(null)
   const [selectedRowKeys, setSelectedRowKeys] = useState([])
   const [periodFilter, setPeriodFilter] = useState(null)
   const [search, setSearch] = useState('')
@@ -59,12 +144,19 @@ function HinhDanNoc() {
   const [saving, setSaving] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [uploadingId, setUploadingId] = useState(null)
+  const [pendingImages, setPendingImages] = useState([])
+  const [dragOver, setDragOver] = useState(false)
   const [galleryId, setGalleryId] = useState(null)
   const [downloadingZip, setDownloadingZip] = useState(false)
-  const [downloadingExcel, setDownloadingExcel] = useState(false)
   const [form] = Form.useForm()
   const fileInputRef = useRef(null)
+  const modalFileInputRef = useRef(null)
   const uploadTargetRef = useRef(null)
+  const pendingRef = useRef([])
+
+  useEffect(() => {
+    pendingRef.current = pendingImages
+  }, [pendingImages])
 
   const loadAll = async () => {
     setLoading(true)
@@ -75,8 +167,10 @@ function HinhDanNoc() {
       ])
       setItems(Array.isArray(itemsRes.data) ? itemsRes.data : [])
       setPeriods(Array.isArray(periodsRes.data) ? periodsRes.data : [])
+      setLoadError(null)
     } catch (err) {
-      message.error(err.response?.data?.message || 'Lỗi tải dữ liệu Hình dán nóc')
+      const code = err?.response?.data?.code || ''
+      setLoadError({ code, message: getErrorMessage(err, 'Lỗi tải dữ liệu Hình dán nóc') })
     } finally {
       setLoading(false)
     }
@@ -84,13 +178,76 @@ function HinhDanNoc() {
 
   useEffect(() => {
     queueMicrotask(() => { loadAll() })
+    return () => {
+      pendingRef.current.forEach(p => URL.revokeObjectURL(p.previewUrl))
+    }
   }, [])
+
+  useEffect(() => {
+    if (!formOpen) return undefined
+    const onPaste = (e) => {
+      const files = Array.from(e.clipboardData?.items || [])
+        .filter(it => it.kind === 'file')
+        .map(it => it.getAsFile())
+        .filter(Boolean)
+      if (files.length) {
+        e.preventDefault()
+        const { valid, invalid } = buildPendingFiles(files, true)
+        if (invalid.length) message.warning('Chỉ nhận file hình ảnh (jpg, png, webp, gif, bmp)')
+        if (valid.length) setPendingImages(prev => [...prev, ...valid])
+      }
+    }
+    window.addEventListener('paste', onPaste)
+    return () => window.removeEventListener('paste', onPaste)
+  }, [formOpen])
+
+  const addPendingFiles = (fileList) => {
+    const { valid, invalid } = buildPendingFiles(fileList)
+    if (invalid.length) message.warning(`Bỏ qua file không hỗ trợ: ${invalid.join(', ')}`)
+    if (valid.length) setPendingImages(prev => [...prev, ...valid])
+  }
+
+  const removePendingImage = (uid) => {
+    setPendingImages(prev => {
+      const target = prev.find(p => p.uid === uid)
+      if (target) URL.revokeObjectURL(target.previewUrl)
+      return prev.filter(p => p.uid !== uid)
+    })
+  }
+
+  const clearPendingImages = () => {
+    setPendingImages(prev => {
+      prev.forEach(p => URL.revokeObjectURL(p.previewUrl))
+      return []
+    })
+  }
+
+  const handleCopySql = async () => {
+    try {
+      await copyTextToClipboard(migrationSql)
+      message.success('Đã sao chép SQL tạo bảng! Hãy dán vào Supabase SQL Editor rồi bấm Run.')
+    } catch {
+      message.error('Không sao chép được tự động. Vui lòng mở file supabase/hinh_dan_noc.sql và copy thủ công.')
+    }
+  }
 
   const galleryItem = items.find(i => i.id === galleryId) || null
   const periodNameMap = new Map(periods.map(p => [p.id, p.name]))
   const activePeriod = periods.find(p => p.id === periodFilter) || null
+  const watchedContainerNo = Form.useWatch('containerNo', form)
+  const containerCheck = validateContainerNo(watchedContainerNo)
+  const existingSameContainers = watchedContainerNo
+    ? items.filter(i => i.containerNo === containerCheck.value && (!editingItem || i.id !== editingItem.id))
+    : []
+
+  const closeFormModal = () => {
+    if (saving) return
+    clearPendingImages()
+    setFormOpen(false)
+  }
 
   const openAddModal = () => {
+    clearPendingImages()
     setEditingItem(null)
     form.resetFields()
     form.setFieldsValue({ date: dayjs() })
@@ -98,6 +255,7 @@ function HinhDanNoc() {
   }
 
   const openEditModal = (record) => {
+    clearPendingImages()
     setEditingItem(record)
     form.setFieldsValue({
       containerNo: record.containerNo,
@@ -108,21 +266,75 @@ function HinhDanNoc() {
   }
 
   const handleSaveItem = async () => {
+    let values
     try {
-      const values = await form.validateFields()
-      setSaving(true)
+      values = await form.validateFields()
+    } catch {
+      return
+    }
+    const check = validateContainerNo(values.containerNo)
+    if (!check.ok) {
+      message.error(check.message)
+      return
+    }
+    setSaving(true)
+    try {
       const payload = {
-        containerNo: String(values.containerNo || '').toUpperCase().trim(),
+        containerNo: check.value,
         date: values.date ? values.date.format('YYYY-MM-DD') : '',
         note: values.note || '',
       }
-      if (editingItem) await api.put(`/hinh-dan-noc/${editingItem.id}`, payload)
-      else await api.post('/hinh-dan-noc', payload)
-      message.success(editingItem ? 'Đã cập nhật' : 'Đã thêm container')
+      if (editingItem) {
+        await api.put(`/hinh-dan-noc/${editingItem.id}`, payload)
+        let okImages = 0
+        for (let i = 0; i < pendingImages.length; i++) {
+          showSavingProgress(`Đang nén & upload hình ${i + 1}/${pendingImages.length}...`)
+          try {
+            const imgPayload = await compressImageFile(pendingImages[i].file)
+            await api.post(`/hinh-dan-noc/${editingItem.id}/images`, imgPayload)
+            okImages++
+          } catch { /* đếm bên dưới */ }
+        }
+        clearSavingProgress()
+        if (okImages < pendingImages.length) {
+          message.warning(`Đã cập nhật cont, upload được ${okImages}/${pendingImages.length} hình`)
+        } else {
+          message.success(okImages ? `Đã cập nhật cont và thêm ${okImages} hình` : 'Đã cập nhật')
+        }
+      } else {
+        const imagesPayload = []
+        for (let i = 0; i < pendingImages.length; i++) {
+          showSavingProgress(`Đang nén hình ${i + 1}/${pendingImages.length}...`)
+          imagesPayload.push(await compressImageFile(pendingImages[i].file))
+        }
+        if (imagesPayload.length) showSavingProgress('Đang lưu cont + hình lên Supabase...')
+        const res = await api.post('/hinh-dan-noc', { ...payload, images: imagesPayload })
+        let savedImages = res.data?.imageCount || 0
+        if (imagesPayload.length && savedImages < imagesPayload.length && res.data?.id) {
+          for (const img of imagesPayload.slice(savedImages)) {
+            try {
+              await api.post(`/hinh-dan-noc/${res.data.id}/images`, img)
+              savedImages++
+            } catch { /* báo số hình đã lưu bên dưới */ }
+          }
+        }
+        clearSavingProgress()
+        if (imagesPayload.length && savedImages < imagesPayload.length) {
+          message.warning(`Đã thêm container nhưng chỉ lưu được ${savedImages}/${imagesPayload.length} hình. Bấm "Up hình" để tải thêm.`)
+        } else {
+          message.success(savedImages ? `Đã thêm container cùng ${savedImages} hình` : 'Đã thêm container')
+        }
+      }
+      clearPendingImages()
       setFormOpen(false)
       await loadAll()
     } catch (err) {
-      message.error(err.response?.data?.message || err.message || 'Lỗi lưu dữ liệu')
+      clearSavingProgress()
+      const msg = getErrorMessage(err, 'Lỗi lưu dữ liệu')
+      message.error(msg)
+      if (err?.response?.data?.code === 'MISSING_TABLE') {
+        setLoadError({ code: 'MISSING_TABLE', message: msg })
+      }
     } finally {
       setSaving(false)
     }
@@ -136,7 +348,7 @@ function HinhDanNoc() {
       if (galleryId === record.id) setGalleryId(null)
       await loadAll()
     } catch (err) {
-      message.error(err.response?.data?.message || 'Lỗi xóa')
+      message.error(getErrorMessage(err, 'Lỗi xóa'))
     }
   }
 
@@ -151,7 +363,7 @@ function HinhDanNoc() {
       setSelectedRowKeys([])
       await loadAll()
     } catch (err) {
-      message.error(err.response?.data?.message || 'Lỗi chốt dữ liệu')
+      message.error(getErrorMessage(err, 'Lỗi chốt dữ liệu'))
     }
   }
 
@@ -165,7 +377,7 @@ function HinhDanNoc() {
       message.success(`Đã mở chốt ${res.data?.updated ?? ids.length} cont`)
       await loadAll()
     } catch (err) {
-      message.error(err.response?.data?.message || 'Lỗi mở chốt')
+      message.error(getErrorMessage(err, 'Lỗi mở chốt'))
     }
   }
 
@@ -179,7 +391,7 @@ function HinhDanNoc() {
       message.success(`Đã xóa kì "${period.name}" cùng ${res.data?.deletedItems ?? 0} cont và ${res.data?.deletedImages ?? 0} hình`)
       await loadAll()
     } catch (err) {
-      message.error(err.response?.data?.message || 'Lỗi xóa kì')
+      message.error(getErrorMessage(err, 'Lỗi xóa kì'))
     }
   }
 
@@ -202,21 +414,22 @@ function HinhDanNoc() {
     if (!files.length || !targetId) return
     setUploading(true)
     setUploadingId(targetId)
-    const hide = message.loading(`Đang upload ${files.length} hình...`, 0)
     let ok = 0
     try {
-      for (const file of files) {
-        const payload = await compressImageFile(file)
+      for (let i = 0; i < files.length; i++) {
+        showSavingProgress(`Đang nén & upload hình ${i + 1}/${files.length}...`)
+        const payload = await compressImageFile(files[i])
         await api.post(`/hinh-dan-noc/${targetId}/images`, payload)
         ok++
       }
+      clearSavingProgress()
       message.success(`Đã upload ${ok}/${files.length} hình`)
       await loadAll()
     } catch (err) {
-      if (ok) message.warning(`Đã upload ${ok}/${files.length} hình, có lỗi: ${err.response?.data?.message || err.message}`)
-      else message.error(err.response?.data?.message || err.message || 'Upload hình thất bại')
+      clearSavingProgress()
+      if (ok) message.warning(`Đã upload ${ok}/${files.length} hình, có lỗi: ${getErrorMessage(err, err.message)}`)
+      else message.error(getErrorMessage(err, 'Upload hình thất bại'))
     } finally {
-      hide()
       setUploading(false)
       setUploadingId(null)
       uploadTargetRef.current = null
@@ -229,7 +442,7 @@ function HinhDanNoc() {
       message.success('Đã xóa hình')
       await loadAll()
     } catch (err) {
-      message.error(err.response?.data?.message || 'Lỗi xóa hình')
+      message.error(getErrorMessage(err, 'Lỗi xóa hình'))
     }
   }
 
@@ -267,16 +480,12 @@ function HinhDanNoc() {
     const stamp = dayjs().format('YYYY-MM-DD')
     try {
       setDownloadingZip(true)
-      await downloadBlob('/hinh-dan-noc/download/zip', { ids }, `HINH_DAN_NOC_${stamp}.zip`)
-      await new Promise(resolve => setTimeout(resolve, 300))
-      setDownloadingExcel(true)
-      await downloadBlob('/hinh-dan-noc/download/excel', { ids }, `DANH_SACH_HINH_DAN_NOC_${stamp}.xlsx`)
-      message.success(`Đã tải ZIP hình và Excel (${label}: ${ids.length} cont)`)
+      await downloadBlob('/hinh-dan-noc/download/zip', { ids, includeExcel: true }, `HINH_DAN_NOC_FULL_${stamp}.zip`)
+      message.success(`Đã tải 1 file ZIP chứa Excel + hình (${label}: ${ids.length} cont)`)
     } catch (err) {
       message.error(await readBlobError(err, 'Lỗi tải file'))
     } finally {
       setDownloadingZip(false)
-      setDownloadingExcel(false)
     }
   }
 
@@ -333,14 +542,14 @@ function HinhDanNoc() {
     },
     {
       title: 'NGÀY', dataIndex: 'date', key: 'date', width: 130, align: 'center',
-      render: (v) => v || '-',
+      render: (v) => v ? dayjs(v).format('DD/MM/YYYY') : '-',
     },
     {
       title: 'HÌNH DÁN NÓC', dataIndex: 'images', key: 'images', width: 180, align: 'center',
       render: (images, record) => (
         <Space size={6}>
           {images?.length ? (
-            <Image
+            <AntImage
               src={images[0].url}
               width={42}
               height={32}
@@ -463,14 +672,16 @@ function HinhDanNoc() {
           >
             {periodFilter === record.id ? 'Bỏ lọc' : 'Xem cont'}
           </Button>
-          <Button
-            size="small"
-            icon={<DownloadOutlined />}
-            loading={downloadingZip || downloadingExcel}
-            onClick={() => handleDownloadPeriod(record)}
-          >
-            Tải kì
-          </Button>
+          <Tooltip title="Tải 1 file ZIP chứa file Excel + toàn bộ hình của kì này">
+            <Button
+              size="small"
+              icon={<DownloadOutlined />}
+              loading={downloadingZip}
+              onClick={() => handleDownloadPeriod(record)}
+            >
+              Tải kì
+            </Button>
+          </Tooltip>
           <Popconfirm
             title={`Xóa kì "${record.name}"?`}
             description={`Sẽ xóa vĩnh viễn ${record.itemCount ?? 0} cont và ${record.imageCount ?? 0} hình trong kì này.`}
@@ -488,6 +699,39 @@ function HinhDanNoc() {
 
   return (
     <div>
+      {loadError && (
+        <Alert
+          className="mb-4"
+          type={loadError.code === 'MISSING_TABLE' ? 'warning' : 'error'}
+          showIcon
+          message={loadError.code === 'MISSING_TABLE' ? 'Chưa tạo bảng HÌNH DÁN NÓC trên Supabase nên chưa thể tạo cont / lưu hình' : 'Không tải được dữ liệu HÌNH DÁN NÓC'}
+          description={(
+            <div>
+              {loadError.code === 'MISSING_TABLE' ? (
+                <>
+                  <ol style={{ paddingLeft: 18, margin: '4px 0 8px' }}>
+                    <li>Bấm nút <b>Mở Supabase SQL Editor</b> bên dưới (đăng nhập tài khoản Supabase của bạn nếu được hỏi).</li>
+                    <li>Bấm <b>Sao chép SQL tạo bảng</b>, dán vào khung soạn thảo của Supabase rồi bấm nút <b>Run</b> (hoặc Ctrl+Enter).</li>
+                    <li>Chạy xong quay lại trang này, bấm <b>Tải lại dữ liệu</b> là tạo cont và thêm hình được ngay.</li>
+                  </ol>
+                  <div className="text-xs text-gray-500 mb-2">{loadError.message}</div>
+                </>
+              ) : (
+                <div style={{ marginBottom: 8 }}>{loadError.message}</div>
+              )}
+              <Space wrap>
+                {loadError.code === 'MISSING_TABLE' && (
+                  <>
+                    <Button size="small" icon={<CopyOutlined />} onClick={handleCopySql}>Sao chép SQL tạo bảng</Button>
+                    <Button size="small" href={SUPABASE_SQL_EDITOR_URL} target="_blank" rel="noreferrer">Mở Supabase SQL Editor</Button>
+                  </>
+                )}
+                <Button size="small" type="primary" icon={<ReloadOutlined />} onClick={loadAll} loading={loading}>Tải lại dữ liệu</Button>
+              </Space>
+            </div>
+          )}
+        />
+      )}
       <Card className="mb-4" size="small">
         <Row gutter={[12, 12]} align="middle">
           <Col xs={24} md={6}>
@@ -509,16 +753,18 @@ function HinhDanNoc() {
             </Button>
           </Col>
           <Col xs={24} md={6}>
-            <Button
-              type="primary"
-              icon={<DownloadOutlined />}
-              style={{ background: '#52c41a', borderColor: '#52c41a' }}
-              loading={downloadingZip || downloadingExcel}
-              onClick={handleDownloadSelected}
-              block
-            >
-              Tải file theo list chọn
-            </Button>
+            <Tooltip title="Tải 1 file ZIP chứa file Excel + toàn bộ hình của các cont đã chọn">
+              <Button
+                type="primary"
+                icon={<DownloadOutlined />}
+                style={{ background: '#52c41a', borderColor: '#52c41a' }}
+                loading={downloadingZip}
+                onClick={handleDownloadSelected}
+                block
+              >
+                Tải file theo list chọn
+              </Button>
+            </Tooltip>
           </Col>
         </Row>
         <Row gutter={[12, 12]} align="middle" className="mt-3">
@@ -626,24 +872,148 @@ function HinhDanNoc() {
       />
 
       <Modal
-        title={editingItem ? `Sửa ${editingItem.containerNo}` : 'Thêm số Cont + Ngày'}
+        title={editingItem ? `Sửa ${editingItem.containerNo}` : 'Thêm số Cont + Ngày + Hình'}
         open={formOpen}
         onOk={handleSaveItem}
-        onCancel={() => setFormOpen(false)}
+        onCancel={closeFormModal}
         confirmLoading={saving}
-        okText="Lưu"
+        okText={editingItem ? 'Lưu' : 'Lưu cont'}
         cancelText="Hủy"
+        width={640}
         destroyOnHidden
       >
         <Form form={form} layout="vertical" requiredMark={false}>
-          <Form.Item name="containerNo" label="Số Container" rules={[{ required: true, message: 'Nhập số container' }]}>
-            <Input placeholder="VD: MSKU1234567" onBlur={e => e.target.value = e.target.value.toUpperCase().trim()} style={{ textTransform: 'uppercase' }} />
-          </Form.Item>
-          <Form.Item name="date" label="Ngày" rules={[{ required: true, message: 'Chọn ngày' }]}>
-            <DatePicker style={{ width: '100%' }} format="DD/MM/YYYY" allowClear={false} />
-          </Form.Item>
+          <Row gutter={12}>
+            <Col xs={24} sm={14}>
+              <Form.Item
+                name="containerNo"
+                label="Số Container (tự kiểm tra ISO 6346)"
+                hasFeedback
+                validateFirst
+                validateTrigger={['onChange', 'onBlur']}
+                normalize={v => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 11)}
+                rules={[{
+                  validator: (_, value) => {
+                    const r = validateContainerNo(value)
+                    return r.ok ? Promise.resolve() : Promise.reject(new Error(r.message))
+                  },
+                }]}
+                extra={containerCheck.value ? (
+                  <div className="mt-1 text-xs leading-relaxed">
+                    {containerCheck.ok ? (
+                      <span className="text-green-600">
+                        <CheckCircleOutlined className="mr-1" />
+                        Đúng chuẩn ISO 6346 · {containerCheck.owner} / {containerCheck.category} / {containerCheck.serial} / check {containerCheck.checkDigit}
+                      </span>
+                    ) : (
+                      <span className="text-red-600">
+                        <CloseCircleOutlined className="mr-1" />
+                        {containerCheck.message}
+                        {containerCheck.suggestion && (
+                          <Button
+                            size="small"
+                            type="link"
+                            style={{ padding: '0 4px', height: 'auto' }}
+                            onClick={() => form.setFieldsValue({ containerNo: containerCheck.suggestion })}
+                          >
+                            Dùng {containerCheck.suggestion}
+                          </Button>
+                        )}
+                      </span>
+                    )}
+                    {existingSameContainers.length > 0 && (
+                      <div className="text-orange-600 mt-0.5">
+                        <WarningOutlined className="mr-1" />
+                        Số cont này đã có ngày {existingSameContainers.map(i => dayjs(i.date).format('DD/MM/YYYY')).join(', ')} (vẫn được nhập ngày khác)
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <span className="text-xs text-gray-500">
+                    3 chữ cái chủ + U/J/Z + 6 số + 1 số kiểm tra · VD: TIIU5549678
+                  </span>
+                )}
+              >
+                <Input placeholder="VD: TIIU5549678" maxLength={11} style={{ textTransform: 'uppercase', letterSpacing: 1 }} />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={10}>
+              <Form.Item name="date" label="Ngày" rules={[{ required: true, message: 'Chọn ngày' }]}>
+                <DatePicker style={{ width: '100%' }} format="DD/MM/YYYY" allowClear={false} />
+              </Form.Item>
+            </Col>
+          </Row>
           <Form.Item name="note" label="Ghi chú">
             <Input.TextArea rows={2} placeholder="Ghi chú (nếu có)" />
+          </Form.Item>
+          <Form.Item
+            label={`Hình dán nóc (có thể chọn ngay khi tạo) — đã chọn ${pendingImages.length} hình`}
+          >
+            <div
+              onClick={() => modalFileInputRef.current?.click()}
+              onDragOver={e => { e.preventDefault(); setDragOver(true) }}
+              onDragLeave={() => setDragOver(false)}
+              onDrop={e => {
+                e.preventDefault()
+                setDragOver(false)
+                addPendingFiles(e.dataTransfer?.files)
+              }}
+              style={{
+                border: `1.5px dashed ${dragOver ? '#fa541c' : '#d9d9d9'}`,
+                background: dragOver ? '#fff2e8' : '#fafafa',
+                borderRadius: 8,
+                padding: '14px 12px',
+                textAlign: 'center',
+                cursor: 'pointer',
+                transition: 'all 0.2s',
+              }}
+            >
+              <InboxOutlined style={{ fontSize: 28, color: '#fa541c' }} />
+              <div style={{ fontWeight: 500, marginTop: 4 }}>Bấm để chọn hình, kéo thả vào đây hoặc bấm Ctrl+V để dán ảnh</div>
+              <div className="text-xs text-gray-500">JPG, PNG, WEBP, GIF, BMP · Chọn nhiều hình cùng lúc · Ảnh lớn tự động nén</div>
+              <input
+                ref={modalFileInputRef}
+                type="file"
+                accept={ACCEPT_IMAGE}
+                multiple
+                style={{ display: 'none' }}
+                onClick={e => { e.stopPropagation(); e.target.value = '' }}
+                onChange={e => {
+                  addPendingFiles(e.target.files)
+                  e.target.value = ''
+                }}
+              />
+            </div>
+            {pendingImages.length > 0 && (
+              <div className="mt-3">
+                <AntImage.PreviewGroup>
+                  <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                    {pendingImages.map(p => (
+                      <div key={p.uid} className="border rounded p-1 relative bg-white">
+                        <AntImage
+                          src={p.previewUrl}
+                          alt={p.file.name}
+                          style={{ width: '100%', height: 84, objectFit: 'cover', borderRadius: 4 }}
+                        />
+                        <div className="text-[11px] text-gray-600 truncate mt-1" title={p.file.name}>{p.file.name}</div>
+                        <Button
+                          size="small"
+                          danger
+                          type="text"
+                          icon={<CloseOutlined />}
+                          title="Bỏ hình này"
+                          style={{ position: 'absolute', top: 2, right: 2, background: 'rgba(255,255,255,0.9)' }}
+                          onClick={e => { e.stopPropagation(); removePendingImage(p.uid) }}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </AntImage.PreviewGroup>
+                <div className="mt-2">
+                  <Button size="small" type="link" danger onClick={clearPendingImages} style={{ padding: 0 }}>Xóa hết hình đã chọn</Button>
+                </div>
+              </div>
+            )}
           </Form.Item>
         </Form>
       </Modal>
@@ -683,7 +1053,7 @@ function HinhDanNoc() {
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
                 {galleryItem.images.map(img => (
                   <div key={img.id} className="border rounded p-2 flex flex-col gap-2">
-                    <Image
+                    <AntImage
                       src={img.url}
                       alt={img.fileName}
                       style={{ width: '100%', height: 150, objectFit: 'cover', borderRadius: 4 }}

@@ -8,10 +8,15 @@ import { optionalAuthMiddleware } from "../middleware/auth.js";
 const router = Router();
 router.use(optionalAuthMiddleware);
 
-const CONTAINER_RE = /^[A-Z0-9_-]{4,20}$/;
+const CONTAINER_LETTER_VALUES = {
+  A: 10, B: 12, C: 13, D: 14, E: 15, F: 16, G: 17, H: 18, I: 19,
+  J: 20, K: 21, L: 23, M: 24, N: 25, O: 26, P: 27, Q: 28, R: 29,
+  S: 30, T: 31, U: 32, V: 34, W: 35, X: 36, Y: 37, Z: 38,
+};
 const ALLOWED_MIMES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif", "image/bmp"]);
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const CHUNK_SIZE = 100;
+const IMAGE_META_SELECT = "id,item_id,file_name,mime_type,size,created_by,created_at";
 
 const sb = () => assertSupabase();
 const username = (req) => req.user?.username || "";
@@ -35,6 +40,27 @@ function normalizeDate(value) {
 
 function normalizeContainerNo(value) {
   return String(value || "").toUpperCase().trim().replace(/\s+/g, "");
+}
+
+// Kiểm tra số container theo chuẩn ISO 6346: 3 chữ cái chủ + U/J/Z + 6 số + 1 chữ số kiểm tra
+function validateContainerNo(value) {
+  const v = normalizeContainerNo(value);
+  if (!v) return { ok: false, message: "Nhập số container" };
+  if (v.length !== 11) return { ok: false, message: `Số container phải đúng 11 ký tự (hiện tại ${v.length})` };
+  if (!/^[A-Z]{4}/.test(v)) return { ok: false, message: "4 ký tự đầu phải là chữ cái" };
+  if (!/[UJZ]/.test(v[3])) return { ok: false, message: "Ký tự thứ 4 phải là U, J hoặc Z (mã loại thiết bị)" };
+  if (!/^[A-Z]{4}\d{7}$/.test(v)) return { ok: false, message: "7 ký tự cuối phải là chữ số (6 số séri + 1 số kiểm tra)" };
+  let sum = 0;
+  for (let i = 0; i < 10; i++) {
+    const ch = v[i];
+    sum += (CONTAINER_LETTER_VALUES[ch] !== undefined ? CONTAINER_LETTER_VALUES[ch] : Number(ch)) * (2 ** i);
+  }
+  const expected = (sum % 11) % 10;
+  if (Number(v[10]) !== expected) {
+    const suggestion = `${v.slice(0, 10)}${expected}`;
+    return { ok: false, suggestion, message: `Sai chữ số kiểm tra (chữ số cuối phải là ${expected}; số đúng: ${suggestion})` };
+  }
+  return { ok: true, value: v };
 }
 
 function mapImage(img) {
@@ -112,7 +138,7 @@ async function nextPeriodName() {
   return `${base} (${n})`;
 }
 
-async function loadItemsWithImages(itemIds) {
+async function loadItems(itemIds) {
   let rows;
   if (itemIds) {
     if (!itemIds.length) return [];
@@ -125,8 +151,13 @@ async function loadItemsWithImages(itemIds) {
     if (error) throw error;
     rows = data || [];
   }
-  if (!rows.length) return [];
-  const images = await chunkedIn("hinh_dan_noc_images", "item_id", rows.map((r) => r.id));
+  return rows.map((r) => mapItem(r, []));
+}
+
+async function loadItemsWithImages(itemIds) {
+  const items = await loadItems(itemIds);
+  if (!items.length) return [];
+  const images = await chunkedIn("hinh_dan_noc_images", "item_id", items.map((i) => i.id), IMAGE_META_SELECT);
   const byItem = new Map();
   for (const img of images) {
     const list = byItem.get(img.item_id) || [];
@@ -134,7 +165,7 @@ async function loadItemsWithImages(itemIds) {
     byItem.set(img.item_id, list);
   }
   for (const list of byItem.values()) list.sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
-  return rows.map((r) => mapItem(r, byItem.get(r.id) || []));
+  return items.map((i) => ({ ...i, imageCount: (byItem.get(i.id) || []).length, images: (byItem.get(i.id) || []).map(mapImage) }));
 }
 
 function uniqueZipName(used, name) {
@@ -153,14 +184,39 @@ function uniqueZipName(used, name) {
   return next;
 }
 
+function parseImageInput(body) {
+  const mimeType = String(body?.mimeType || "").toLowerCase();
+  const rawData = String(body?.data || "").trim();
+  if (!ALLOWED_MIMES.has(mimeType)) return { error: "Định dạng ảnh không hỗ trợ (chỉ jpg, png, webp, gif, bmp)" };
+  const base64 = rawData.includes(",") ? rawData.slice(rawData.indexOf(",") + 1) : rawData;
+  const clean = base64.replace(/\s+/g, "");
+  if (!clean || !/^[A-Za-z0-9+/=]+$/.test(clean)) return { error: "Dữ liệu ảnh không hợp lệ" };
+  const size = Buffer.from(clean, "base64").length;
+  if (!size) return { error: "Dữ liệu ảnh rỗng" };
+  if (size > MAX_IMAGE_BYTES) return { error: "Ảnh vượt quá 10MB", status: 413 };
+  const fileName = String(body?.fileName || `image_${Date.now()}.jpg`).replace(/[\\/:*?"<>|\r\n]+/g, "_").slice(0, 180);
+  return { row: { file_name: fileName, mime_type: mimeType, size, data: clean } };
+}
+
 function selectedIdsFromBody(body) {
   const ids = body?.ids;
   return Array.isArray(ids) ? [...new Set(ids.map((x) => String(x || "").trim()).filter(Boolean))] : null;
 }
 
+function sendError(res, err, fallback = "Lỗi xử lý dữ liệu") {
+  const msg = String(err?.message || "");
+  if (err?.code === "PGRST205" || err?.code === "42P01" || /Could not find the table|relation .* does not exist/i.test(msg)) {
+    return res.status(503).json({
+      code: "MISSING_TABLE",
+      message: "Chưa tạo bảng Hình dán nóc trên Supabase. Vui lòng chạy file supabase/hinh_dan_noc.sql trong Supabase SQL Editor rồi bấm Làm mới.",
+    });
+  }
+  return res.status(500).json({ message: msg || fallback });
+}
+
 function sendBlobError(err, res) {
   if (err?.code === "404" || err?.status === 404) return res.status(404).json({ message: err.message || "Không có dữ liệu để tải" });
-  return res.status(500).json({ message: err?.message || "Tải file thất bại" });
+  return sendError(res, err, "Tải file thất bại");
 }
 
 router.get("/", async (_req, res) => {
@@ -168,16 +224,24 @@ router.get("/", async (_req, res) => {
     const items = await loadItemsWithImages();
     res.json(items);
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    sendError(res, err);
   }
 });
 
 router.post("/", async (req, res) => {
   try {
-    const containerNo = normalizeContainerNo(req.body?.containerNo);
+    const check = validateContainerNo(req.body?.containerNo);
+    if (!check.ok) return res.status(400).json({ message: check.message, suggestion: check.suggestion || null });
+    const containerNo = check.value;
     const date = normalizeDate(req.body?.date);
-    if (!CONTAINER_RE.test(containerNo)) return res.status(400).json({ message: "Số container không hợp lệ (4-20 ký tự A-Z, 0-9, _, -)" });
     if (!date) return res.status(400).json({ message: "Ngày không hợp lệ" });
+    const rawImages = Array.isArray(req.body?.images) ? req.body.images.slice(0, 200) : [];
+    const parsedImages = [];
+    for (const img of rawImages) {
+      const parsed = parseImageInput(img);
+      if (parsed.error) return res.status(parsed.status || 400).json({ message: `${img?.fileName || "Ảnh"}: ${parsed.error}` });
+      parsedImages.push(parsed.row);
+    }
     const { data, error } = await sb().from("hinh_dan_noc_items").insert({
       container_no: containerNo,
       date,
@@ -185,12 +249,25 @@ router.post("/", async (req, res) => {
       created_by: username(req),
     }).select().single();
     if (error) {
-      if (error.code === "23505") return res.status(409).json({ message: `Container ${containerNo} ngày ${date} đã tồn tại` });
+      if (error.code === "23505") return res.status(409).json({ message: `Container ${containerNo} ngày ${dayjs(date).format("DD/MM/YYYY")} đã tồn tại` });
       throw error;
     }
-    res.status(201).json(mapItem(data, []));
+    let insertedImages = [];
+    if (parsedImages.length) {
+      const rows = parsedImages.map((r) => ({ ...r, item_id: data.id, created_by: username(req) }));
+      for (let i = 0; i < rows.length; i += 20) {
+        const { data: batch, error: imgError } = await sb().from("hinh_dan_noc_images")
+          .insert(rows.slice(i, i + 20)).select(IMAGE_META_SELECT);
+        if (imgError) {
+          await sb().from("hinh_dan_noc_items").delete().eq("id", data.id);
+          throw imgError;
+        }
+        insertedImages.push(...(batch || []));
+      }
+    }
+    res.status(201).json(mapItem(data, insertedImages));
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    sendError(res, err);
   }
 });
 
@@ -201,9 +278,9 @@ router.put("/:id", async (req, res) => {
     if (current.locked) return res.status(400).json({ message: "Item đã chốt, vui lòng mở chốt trước khi chỉnh sửa" });
     const patch = {};
     if (req.body?.containerNo !== undefined) {
-      const cn = normalizeContainerNo(req.body.containerNo);
-      if (!CONTAINER_RE.test(cn)) return res.status(400).json({ message: "Số container không hợp lệ" });
-      patch.container_no = cn;
+      const check = validateContainerNo(req.body.containerNo);
+      if (!check.ok) return res.status(400).json({ message: check.message, suggestion: check.suggestion || null });
+      patch.container_no = check.value;
     }
     if (req.body?.date !== undefined) {
       const date = normalizeDate(req.body.date);
@@ -220,7 +297,7 @@ router.put("/:id", async (req, res) => {
     const { data: images } = await sb().from("hinh_dan_noc_images").select("*").eq("item_id", data.id);
     res.json(mapItem(data, images || []));
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    sendError(res, err);
   }
 });
 
@@ -233,7 +310,7 @@ router.delete("/:id", async (req, res) => {
     if (error) throw error;
     res.json({ message: "Đã xóa" });
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    sendError(res, err);
   }
 });
 
@@ -260,7 +337,7 @@ router.get("/periods", async (_req, res) => {
       imageCount: imageByPeriod.get(p.id) || 0,
     })));
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    sendError(res, err);
   }
 });
 
@@ -285,7 +362,7 @@ router.post("/periods", async (req, res) => {
     }
     res.status(201).json({ period: mapPeriod(period, { itemCount: eligible.length }), updated: eligible.length });
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    sendError(res, err);
   }
 });
 
@@ -296,7 +373,7 @@ router.delete("/periods/:id", async (req, res) => {
     const { data: items, error: itemsError } = await sb().from("hinh_dan_noc_items").select("id").eq("period_id", period.id);
     if (itemsError) throw itemsError;
     const itemIds = (items || []).map((r) => r.id);
-    const images = await chunkedIn("hinh_dan_noc_images", "item_id", itemIds);
+    const images = await chunkedIn("hinh_dan_noc_images", "item_id", itemIds, "id");
     if (itemIds.length) await chunkedDelete("hinh_dan_noc_images", "item_id", itemIds);
     const { error: delItemsError } = await sb().from("hinh_dan_noc_items").delete().eq("period_id", period.id);
     if (delItemsError) throw delItemsError;
@@ -304,7 +381,7 @@ router.delete("/periods/:id", async (req, res) => {
     if (delPeriodError) throw delPeriodError;
     res.json({ message: "Đã xóa kì và toàn bộ dữ liệu trong kì", deletedItems: itemIds.length, deletedImages: (images || []).length });
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    sendError(res, err);
   }
 });
 
@@ -323,7 +400,7 @@ router.post("/lock", async (req, res) => {
     if (error) throw error;
     res.json({ updated: (data || []).length, locked: false });
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    sendError(res, err);
   }
 });
 
@@ -332,40 +409,30 @@ router.post("/:id/images", async (req, res) => {
     const { data: item } = await sb().from("hinh_dan_noc_items").select("*").eq("id", req.params.id).maybeSingle();
     if (!item) return res.status(404).json({ message: "Không tìm thấy item" });
     if (item.locked) return res.status(400).json({ message: "Item đã chốt, vui lòng mở chốt trước khi upload hình" });
-    const mimeType = String(req.body?.mimeType || "").toLowerCase();
-    const rawData = String(req.body?.data || "").trim();
-    if (!ALLOWED_MIMES.has(mimeType)) return res.status(400).json({ message: "Định dạng ảnh không hỗ trợ" });
-    const base64 = rawData.includes(",") ? rawData.slice(rawData.indexOf(",") + 1) : rawData;
-    if (!base64 || !/^[A-Za-z0-9+/=\s]+$/.test(base64)) return res.status(400).json({ message: "Dữ liệu ảnh không hợp lệ" });
-    const buffer = Buffer.from(base64.replace(/\s+/g, ""), "base64");
-    if (!buffer.length) return res.status(400).json({ message: "Dữ liệu ảnh rỗng" });
-    if (buffer.length > MAX_IMAGE_BYTES) return res.status(413).json({ message: "Ảnh vượt quá 10MB" });
-    const fileName = String(req.body?.fileName || `image_${Date.now()}.jpg`).replace(/[\\/:*?"<>|\r\n]+/g, "_").slice(0, 180);
+    const parsed = parseImageInput(req.body);
+    if (parsed.error) return res.status(parsed.status || 400).json({ message: parsed.error });
     const { data, error } = await sb().from("hinh_dan_noc_images").insert({
+      ...parsed.row,
       item_id: item.id,
-      file_name: fileName,
-      mime_type: mimeType,
-      size: buffer.length,
-      data: buffer.toString("base64"),
       created_by: username(req),
-    }).select().single();
+    }).select(IMAGE_META_SELECT).single();
     if (error) throw error;
     res.status(201).json(mapImage(data));
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    sendError(res, err);
   }
 });
 
 router.get("/images/:imageId", async (req, res) => {
   try {
-    const { data: img, error } = await sb().from("hinh_dan_noc_images").select("*").eq("id", req.params.imageId).maybeSingle();
+    const { data: img, error } = await sb().from("hinh_dan_noc_images").select("mime_type,data").eq("id", req.params.imageId).maybeSingle();
     if (error) throw error;
     if (!img) return res.status(404).json({ message: "Không tìm thấy hình" });
     res.setHeader("Content-Type", img.mime_type || "image/jpeg");
-    res.setHeader("Cache-Control", "private, max-age=3600");
+    res.setHeader("Cache-Control", "public, max-age=86400");
     res.send(Buffer.from(img.data, "base64"));
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    sendError(res, err);
   }
 });
 
@@ -378,14 +445,53 @@ router.delete("/images/:imageId", async (req, res) => {
     if (error) throw error;
     res.json({ message: "Đã xóa hình" });
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    sendError(res, err);
   }
 });
 
+async function buildExcelBuffer(items) {
+  const border = {
+    top: { style: "thin", color: { rgb: "000000" } },
+    bottom: { style: "thin", color: { rgb: "000000" } },
+    left: { style: "thin", color: { rgb: "000000" } },
+    right: { style: "thin", color: { rgb: "000000" } },
+  };
+  const headerStyle = {
+    font: { bold: true },
+    fill: { patternType: "solid", fgColor: { rgb: "FFFF00" } },
+    border,
+    alignment: { horizontal: "center", vertical: "center", wrapText: true },
+  };
+  const bodyStyle = { border, alignment: { vertical: "center" } };
+  const centerStyle = { border, alignment: { horizontal: "center", vertical: "center" } };
+  const rows = [
+    ["STT", "SỐ CONT", "NGÀY", "GHI CHÚ"],
+    ...items.map((item, idx) => [
+      idx + 1,
+      item.containerNo,
+      item.date ? dayjs(item.date).format("DD/MM/YYYY") : "",
+      item.note,
+    ]),
+  ];
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  ws["!cols"] = [{ wch: 6 }, { wch: 16 }, { wch: 14 }, { wch: 40 }];
+  for (let r = 0; r < rows.length; r++) {
+    for (let c = 0; c < rows[r].length; c++) {
+      const cell = ws[XLSX.utils.encode_cell({ r, c })];
+      if (cell) cell.s = r === 0 ? headerStyle : (c === 0 || c === 2 ? centerStyle : bodyStyle);
+    }
+  }
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "HINH DAN NOC");
+  return XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
+}
+
+// includeExcel=true: gộp Excel + toàn bộ hình trong 1 file ZIP duy nhất (tránh trình duyệt chặn tải nhiều file)
 router.post("/download/zip", async (req, res) => {
   try {
     const ids = selectedIdsFromBody(req.body);
-    const items = await loadItemsWithImages(ids || undefined);
+    const includeExcel = req.body?.includeExcel === true;
+    const items = await loadItems(ids || undefined);
     if (!items.length) return res.status(404).json({ message: "Không có dữ liệu để tải" });
     const imageRows = await chunkedIn("hinh_dan_noc_images", "item_id", items.map((i) => i.id));
     const byItem = new Map();
@@ -405,10 +511,16 @@ router.post("/download/zip", async (req, res) => {
         });
       }
     }
-    if (!entries.length) return res.status(404).json({ message: "Không có hình ảnh để tải" });
+    if (!entries.length && !includeExcel) return res.status(404).json({ message: "Không có hình ảnh để tải" });
     const stamp = dayjs().format("YYYY-MM-DD");
+    if (includeExcel) {
+      entries.unshift({
+        path: `DANH_SACH_HINH_DAN_NOC_${stamp}.xlsx`,
+        buffer: await buildExcelBuffer(items),
+      });
+    }
     res.setHeader("Content-Type", "application/zip");
-    res.setHeader("Content-Disposition", `attachment; filename="HINH_DAN_NOC_${stamp}.zip"`);
+    res.setHeader("Content-Disposition", `attachment; filename="HINH_DAN_NOC${includeExcel ? "_FULL" : ""}_${stamp}.zip"`);
     const archive = new ZipArchive({ store: true });
     archive.on("error", (err) => {
       if (!res.headersSent) res.status(500).json({ message: "Không tạo được file ZIP", detail: err.message });
@@ -425,49 +537,9 @@ router.post("/download/zip", async (req, res) => {
 router.post("/download/excel", async (req, res) => {
   try {
     const ids = selectedIdsFromBody(req.body);
-    const items = await loadItemsWithImages(ids || undefined);
+    const items = await loadItems(ids || undefined);
     if (!items.length) return res.status(404).json({ message: "Không có dữ liệu để tải" });
-    const border = {
-      top: { style: "thin", color: { rgb: "000000" } },
-      bottom: { style: "thin", color: { rgb: "000000" } },
-      left: { style: "thin", color: { rgb: "000000" } },
-      right: { style: "thin", color: { rgb: "000000" } },
-    };
-    const headerStyle = {
-      font: { bold: true },
-      fill: { patternType: "solid", fgColor: { rgb: "FFFF00" } },
-      border,
-      alignment: { horizontal: "center", vertical: "center", wrapText: true },
-    };
-    const bodyStyle = { border, alignment: { vertical: "center" } };
-    const centerStyle = { border, alignment: { horizontal: "center", vertical: "center" } };
-    const { data: periods } = await sb().from("hinh_dan_noc_periods").select("id,name");
-    const periodName = new Map((periods || []).map((p) => [p.id, p.name]));
-    const rows = [
-      ["STT", "SỐ CONT", "NGÀY", "SỐ LƯỢNG HÌNH", "TRẠNG THÁI", "KỲ CHỐT", "NGÀY CHỐT", "GHI CHÚ", "NGƯỜI TẠO"],
-      ...items.map((item, idx) => [
-        idx + 1,
-        item.containerNo,
-        item.date,
-        item.imageCount,
-        item.locked ? "Đã chốt" : "Chưa chốt",
-        item.periodId ? (periodName.get(item.periodId) || "") : "",
-        item.lockedAt ? dayjs(item.lockedAt).format("DD/MM/YYYY HH:mm") : "",
-        item.note,
-        item.createdBy,
-      ]),
-    ];
-    const ws = XLSX.utils.aoa_to_sheet(rows);
-    ws["!cols"] = [{ wch: 6 }, { wch: 16 }, { wch: 14 }, { wch: 15 }, { wch: 14 }, { wch: 36 }, { wch: 20 }, { wch: 30 }, { wch: 16 }];
-    for (let r = 0; r < rows.length; r++) {
-      for (let c = 0; c < rows[r].length; c++) {
-        const cell = ws[XLSX.utils.encode_cell({ r, c })];
-        if (cell) cell.s = r === 0 ? headerStyle : (c === 0 || c === 2 || c === 3 || c === 4 || c === 6 ? centerStyle : bodyStyle);
-      }
-    }
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "HINH DAN NOC");
-    const buffer = XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
+    const buffer = await buildExcelBuffer(items);
     const stamp = dayjs().format("YYYY-MM-DD");
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     res.setHeader("Content-Disposition", `attachment; filename="DANH_SACH_HINH_DAN_NOC_${stamp}.xlsx"`);

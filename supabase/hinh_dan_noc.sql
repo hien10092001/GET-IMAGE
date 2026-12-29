@@ -60,3 +60,6 @@ begin
     execute format('create trigger trg_%I_updated_at before update on %I for each row execute function set_updated_at()', t, t);
   end loop;
 end $$;
+
+-- Báo PostgREST nạp lại schema cache ngay sau khi tạo bảng
+notify pgrst, 'reload schema';

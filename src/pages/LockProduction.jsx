@@ -752,6 +752,8 @@ function LockProduction() {
   const [recapRulesOpen, setRecapRulesOpen] = useState(false)
   const [recapRules, setRecapRules] = useState(() => loadRecapRules())
   const [recapRulesDraft, setRecapRulesDraft] = useState(() => loadRecapRules())
+  const [sizeRowsDraft, setSizeRowsDraft] = useState({ container: [], depot: [] })
+  const sizeRowIdRef = useRef(0)
 
   const [selectedExportFields, setSelectedExportFields] = useState({
     containerNo: true,
@@ -995,44 +997,57 @@ function LockProduction() {
 
   const openRecapRulesModal = () => {
     setRecapRulesDraft(JSON.parse(JSON.stringify(recapRules)))
-    setRecapRulesOpen(true)
-  }
+    const rows = {};
+    ['container', 'depot'].forEach(type => {
+      rows[type] = Object.entries(recapRules?.[type]?.sizeMap || {}).map(([k, v]) => {
+        sizeRowIdRef.current += 1;
+        return { id: sizeRowIdRef.current, sizeCode: k, group: v };
+      });
+    });
+    setSizeRowsDraft(rows);
+    setRecapRulesOpen(true);
+  };
 
   const saveRecapRulesConfig = () => {
-    const cleaned = normalizeRecapRules(recapRulesDraft)
-    setRecapRules(cleaned)
-    saveRecapRules(cleaned)
-    setRecapRulesOpen(false)
-    message.success('Đã lưu cấu hình quy tắc RECAP')
-  }
+    const nextDraft = JSON.parse(JSON.stringify(recapRulesDraft));
+    ['container', 'depot'].forEach(type => {
+      const map = {};
+      (sizeRowsDraft[type] || []).forEach(row => {
+        const key = String(row.sizeCode || '').trim().toUpperCase();
+        const val = String(row.group || '').trim().toUpperCase();
+        if (key && val) map[key] = val;
+      });
+      nextDraft[type].sizeMap = map;
+    });
+    const cleaned = normalizeRecapRules(nextDraft);
+    setRecapRules(cleaned);
+    saveRecapRules(cleaned);
+    setRecapRulesOpen(false);
+    message.success('Đã lưu cấu hình quy tắc RECAP');
+  };
 
   const addSizeMapRow = (type) => {
-    setRecapRulesDraft(prev => {
-      const next = JSON.parse(JSON.stringify(prev))
-      next[type].sizeMap[''] = '20DC'
-      return next
-    })
-  }
+    sizeRowIdRef.current += 1;
+    const defaultGroup = type === 'depot' ? '20DC' : '20DC';
+    setSizeRowsDraft(prev => ({
+      ...prev,
+      [type]: [...(prev[type] || []), { id: sizeRowIdRef.current, sizeCode: '', group: defaultGroup }],
+    }));
+  };
 
-  const updateSizeMapRow = (type, oldKey, newKey, newVal) => {
-    setRecapRulesDraft(prev => {
-      const next = JSON.parse(JSON.stringify(prev))
-      const map = next[type].sizeMap || {}
-      const entries = Object.entries(map)
-      const idx = entries.findIndex(([k]) => k === oldKey)
-      if (idx >= 0) entries[idx] = [String(newKey || '').toUpperCase().trim(), String(newVal || '').toUpperCase().trim()]
-      next[type].sizeMap = Object.fromEntries(entries.filter(([k, v]) => k || v))
-      return next
-    })
-  }
+  const updateSizeMapRow = (type, id, field, value) => {
+    setSizeRowsDraft(prev => ({
+      ...prev,
+      [type]: (prev[type] || []).map(r => (r.id === id ? { ...r, [field]: value } : r)),
+    }));
+  };
 
-  const removeSizeMapRow = (type, key) => {
-    setRecapRulesDraft(prev => {
-      const next = JSON.parse(JSON.stringify(prev))
-      delete next[type].sizeMap[key]
-      return next
-    })
-  }
+  const removeSizeMapRow = (type, id) => {
+    setSizeRowsDraft(prev => ({
+      ...prev,
+      [type]: (prev[type] || []).filter(r => r.id !== id),
+    }));
+  };
 
   const addNoteRuleRow = (type) => {
     setRecapRulesDraft(prev => {
@@ -2854,13 +2869,13 @@ function LockProduction() {
                   </div>
                   <Table
                     size="small"
-                    rowKey={(r) => r.key}
+                    rowKey="id"
                     pagination={false}
-                    dataSource={Object.entries(recapRulesDraft?.[lockType]?.sizeMap || {}).map(([k, v], idx) => ({ key: `${k}__${idx}`, sizeCode: k, group: v }))}
+                    dataSource={sizeRowsDraft[lockType] || []}
                     columns={[
                       {
                         title: 'Mã size (từ dữ liệu)', dataIndex: 'sizeCode', width: 220,
-                        render: (v, r) => <Input size="small" value={v} placeholder="VD: 22G1" onChange={e => updateSizeMapRow(lockType, r.sizeCode, e.target.value, r.group)} />,
+                        render: (v, r) => <Input size="small" value={v} placeholder="VD: 22G1" onChange={e => updateSizeMapRow(lockType, r.id, 'sizeCode', e.target.value)} />,
                       },
                       {
                         title: 'Tính vào cột', dataIndex: 'group', width: 180,
@@ -2869,14 +2884,14 @@ function LockProduction() {
                             size="small"
                             value={v}
                             style={{ width: 140 }}
-                            onChange={(val) => updateSizeMapRow(lockType, r.sizeCode, r.sizeCode, val)}
+                            onChange={(val) => updateSizeMapRow(lockType, r.id, 'group', val)}
                             options={(lockType === 'depot' ? DEPOT_SIZE_COLS : RECAP_SIZE_COLS).map(x => ({ value: x, label: x }))}
                           />
                         ),
                       },
                       {
                         title: '', key: 'action', width: 70,
-                        render: (_, r) => <Button danger size="small" type="text" onClick={() => removeSizeMapRow(lockType, r.sizeCode)}>Xóa</Button>,
+                        render: (_, r) => <Button danger size="small" type="text" onClick={() => removeSizeMapRow(lockType, r.id)}>Xóa</Button>,
                       },
                     ]}
                   />
