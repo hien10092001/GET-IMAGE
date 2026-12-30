@@ -4,7 +4,7 @@ import {
   PlusOutlined, DeleteOutlined, EditOutlined, ExportOutlined,
   UploadOutlined, SearchOutlined, FileExcelOutlined, SaveOutlined, CopyOutlined,
   TranslationOutlined, CalendarOutlined, DollarOutlined, CheckSquareOutlined,
-  EyeOutlined, DownOutlined, HistoryOutlined,
+  EyeOutlined, DownOutlined, HistoryOutlined, InfoCircleOutlined,
 } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import * as XLSXStyle from 'xlsx-js-style'
@@ -16,6 +16,24 @@ const XLSX = window.XLSX
 
 const REMARK_OPTIONS = ['VS PAD', 'SC PAD', 'VS PAP', 'SC PAP']
 const DEFAULT_REMARK = REMARK_OPTIONS[0]
+
+const normalizeMoneyText = (v) => {
+  if (v === null || v === undefined || v === '') return ''
+  if (typeof v === 'number' && Number.isFinite(v)) return String(parseFloat(v.toFixed(10)))
+  const s = String(v).trim()
+  if (!s) return ''
+  if (/^-?\d+\.\d{6,}$/.test(s)) {
+    const n = Number(s)
+    if (Number.isFinite(n)) return String(parseFloat(n.toFixed(10)))
+  }
+  return s
+}
+
+const VS_SAN_PREFIX = 'VS Sàn (BXXX) | '
+const withVeSinhPrefix = (text, enabled) => {
+  const clean = String(text || '').replace(/^VS\s*Sàn\s*\(BXXX\)\s*\|\s*/i, '').trim()
+  return enabled ? (clean ? `${VS_SAN_PREFIX}${clean}` : VS_SAN_PREFIX) : clean
+}
 
 const estRowLines = (row) => {
   const subs = row?.subs?.length ? row.subs : [{ it: row?.it, line: row?.line }]
@@ -379,8 +397,8 @@ const parseRows = (aoa) => {
       nPti: formatDateValue(get(r, idx.nPti)),
       nGuiHinh: String(get(r, idx.nGuiHinh) ?? '').trim(),
       remark: String(get(r, idx.remark) ?? '').trim(),
-      tienApr: String(get(r, idx.tienApr) ?? '').trim(),
-      tienHt: String(get(r, idx.tienHt) ?? '').trim(),
+      tienApr: normalizeMoneyText(get(r, idx.tienApr) ?? ''),
+      tienHt: normalizeMoneyText(get(r, idx.tienHt) ?? ''),
       chiTietSc: String(get(r, idx.chiTietSc) ?? '').trim(),
       chiTietBg: String(get(r, idx.chiTietBg) ?? '').trim(),
       chiTietApp: String(get(r, idx.chiTietApp) ?? '').trim(),
@@ -435,8 +453,8 @@ const tableColumns = (onEdit, onDelete, opts = {}) => {
       { title: 'N - SC', dataIndex: 'nSc', key: 'nSc', width: 110, align: 'center' },
       { title: 'N - VS', dataIndex: 'nVs', key: 'nVs', width: 110, align: 'center' },
       { title: 'N - PTI', dataIndex: 'nPti', key: 'nPti', width: 110, align: 'center' },
-      { title: 'TIEN - APR', dataIndex: 'tienApr', key: 'tienApr', width: 120, align: 'right', render: v => v || '-' },
-      { title: 'TIEN - HT', dataIndex: 'tienHt', key: 'tienHt', width: 120, align: 'right', render: v => v || '-' },
+      { title: 'TIEN - APR', dataIndex: 'tienApr', key: 'tienApr', width: 120, align: 'right', render: v => normalizeMoneyText(v) || '-' },
+      { title: 'TIEN - HT', dataIndex: 'tienHt', key: 'tienHt', width: 120, align: 'right', render: v => normalizeMoneyText(v) || '-' },
       { title: 'N - GỬI HÌNH', dataIndex: 'nGuiHinh', key: 'nGuiHinh', width: 115, align: 'center', render: v => v || '-' },
       { title: 'CHI TIẾT APP', dataIndex: 'chiTietApp', key: 'chiTietApp', width: 420, render: renderChiTietSc },
       { title: 'CHI TIẾT BG', dataIndex: 'chiTietBg', key: 'chiTietBg', width: 320, ellipsis: true, render: v => v || '-' },
@@ -449,8 +467,8 @@ const tableColumns = (onEdit, onDelete, opts = {}) => {
     { title: 'N - COMPLETE', dataIndex: 'nComplete', key: 'nComplete', width: 130, align: 'center' },
     { title: 'N - SC', dataIndex: 'nSc', key: 'nSc', width: 115, align: 'center' },
     { title: 'LOẠI', dataIndex: 'remark', key: 'remark', width: 110, ellipsis: true, render: v => (v ? normalizeRemark(v) : '-') },
-    { title: 'TIEN - APR', dataIndex: 'tienApr', key: 'tienApr', width: 120, align: 'right', render: v => v || '-' },
-    { title: 'TIEN - HT', dataIndex: 'tienHt', key: 'tienHt', width: 120, align: 'right', render: v => v || '-' },
+    { title: 'TIEN - APR', dataIndex: 'tienApr', key: 'tienApr', width: 120, align: 'right', render: v => normalizeMoneyText(v) || '-' },
+    { title: 'TIEN - HT', dataIndex: 'tienHt', key: 'tienHt', width: 120, align: 'right', render: v => normalizeMoneyText(v) || '-' },
     { title: 'CHI TIẾT SC', dataIndex: 'chiTietSc', key: 'chiTietSc', width: 560, render: renderChiTietSc },
     { title: 'CHI TIẾT BG', dataIndex: 'chiTietBg', key: 'chiTietBg', width: 320, ellipsis: true, render: v => v || '-' },
     actionCol,
@@ -520,6 +538,8 @@ function SanLuongHT() {
   const [previewItKey, setPreviewItKey] = useState(null)
   const [previewItField, setPreviewItField] = useState('chiTietSc')
   const [previewItChecks, setPreviewItChecks] = useState({})
+  const [previewItVeSinh, setPreviewItVeSinh] = useState(false)
+  const [previewBulkNApr, setPreviewBulkNApr] = useState(null)
   const [previewMoneyTarget, setPreviewMoneyTarget] = useState('tienApr') // tienApr | tienHt | none
   const [previewDetailTarget, setPreviewDetailTarget] = useState('chiTietBg') // chiTietBg | chiTietSc | none
   const [importMode, setImportMode] = useState('bg') // bg | apr
@@ -530,6 +550,7 @@ function SanLuongHT() {
   const [editItOpen, setEditItOpen] = useState(false)
   const [editItItems, setEditItItems] = useState([])
   const [editItChecks, setEditItChecks] = useState({})
+  const [editItVeSinh, setEditItVeSinh] = useState(false)
 
   const filteredSitRows = useMemo(() => {
     const keyword = sitSearch.trim().toUpperCase()
@@ -688,7 +709,7 @@ function SanLuongHT() {
           rows = aggregateEstResults(converted, subtotals)
             .map(r => {
               const detail = estRowLineText(r)
-              const money = String(r.subTotal ?? '').trim()
+              const money = normalizeMoneyText(r.subTotal ?? '')
               return ({
                 containerNo: String(r.container || '').trim().toUpperCase(),
                 nBg: formatDateValue(r.dateInYard),
@@ -730,7 +751,7 @@ function SanLuongHT() {
         const line = estRowLineText({ subs, itChecks })
         const existing = existingMap.get(r.containerNo) || {}
         const estDetail = r.estDetail || line || r.chiTietBg || estRowLineText(estRow || {})
-        const subTotal = r.subTotal || r.tienApr || String(estRow?.subTotal ?? '').trim()
+        const subTotal = normalizeMoneyText(r.subTotal || r.tienApr || estRow?.subTotal || '')
         return {
           ...r,
           _key: `${stamp}-${index}`,
@@ -755,6 +776,7 @@ function SanLuongHT() {
       setPreviewSelectedKeys(previewData.map(r => r._key))
       setPreviewSearch('')
       setPreviewFileName(file.name)
+      setPreviewBulkNApr(dayjs())
       setPreviewOpen(true)
       message.success(`Đã đọc ${previewData.length} container. Kiểm tra bảng xem trước rồi bấm Lưu.`)
     } catch (err) {
@@ -863,6 +885,7 @@ function SanLuongHT() {
     setPreviewSearch('')
     setPreviewFileName('')
     setPreviewItKey(null)
+    setPreviewBulkNApr(null)
   }
 
   const previewItRow = previewRows.find(r => r._key === previewItKey)
@@ -873,16 +896,19 @@ function SanLuongHT() {
     setPreviewItKey(row._key)
     setPreviewItField(field)
     setPreviewItChecks(row.itChecks || {})
+    const currentText = field === 'chiTietBg' ? row.chiTietBg : row.chiTietSc
+    setPreviewItVeSinh(String(currentText || '').trim().toUpperCase().startsWith('VS SÀN (BXXX)'))
   }
 
   const applyPreviewIt = () => {
     if (previewItRow?.subs?.length) {
-      const line = estRowLineText({ subs: previewItRow.subs, itChecks: previewItChecks })
+      const baseLine = estRowLineText({ subs: previewItRow.subs, itChecks: previewItChecks })
       const field = previewItField === 'chiTietBg' ? 'chiTietBg' : 'chiTietSc'
+      const line = field === 'chiTietSc' ? withVeSinhPrefix(baseLine, previewItVeSinh) : baseLine
       updatePreviewRow(previewItKey, {
         itChecks: previewItChecks,
         [field]: line,
-        estDetail: line,
+        ...(field === 'chiTietSc' ? { estDetail: baseLine } : {}),
       })
     }
     setPreviewItKey(null)
@@ -895,7 +921,8 @@ function SanLuongHT() {
       message.warning('CHI TIẾT BG chưa có dữ liệu để tách IT')
       return
     }
-    const sc = String(form.getFieldValue('chiTietSc') || '').trim().toUpperCase()
+    const scRaw = String(form.getFieldValue('chiTietSc') || '').trim()
+    const sc = scRaw.toUpperCase()
     const checks = {}
     items.forEach((it, i) => {
       if (sc) {
@@ -906,11 +933,12 @@ function SanLuongHT() {
     })
     setEditItItems(items)
     setEditItChecks(checks)
+    setEditItVeSinh(sc.startsWith('VS SÀN (BXXX)'))
     setEditItOpen(true)
   }
 
   const applyEditIt = async () => {
-    const text = buildChiTietTextFromItems(editItItems, editItChecks)
+    const text = withVeSinhPrefix(buildChiTietTextFromItems(editItItems, editItChecks), editItVeSinh)
     form.setFieldsValue({ chiTietSc: text })
     setEditItOpen(false)
     // persist immediately so "Cập nhật CHI TIẾT SC" actually saves to the container
@@ -958,9 +986,47 @@ function SanLuongHT() {
     }
   }
 
+  const renderPreviewDateInput = (field, placeholder = 'DD/MM/YYYY') => (
+    (v, row) => (
+      <Input
+        size="small"
+        value={v}
+        placeholder={placeholder}
+        style={{ textAlign: 'center' }}
+        onChange={e => updatePreviewRow(row._key, { [field]: e.target.value })}
+      />
+    )
+  )
+
+  const renderPreviewDetailInput = (field, fieldLabel) => (
+    (v, row) => (
+      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+        <Input
+          size="small"
+          value={v}
+          placeholder={`Nhập ${fieldLabel}`}
+          onChange={e => updatePreviewRow(row._key, { [field]: e.target.value })}
+          style={{ flex: 1, minWidth: 0 }}
+        />
+        {row.subs?.length ? (
+          <Tooltip title={`Chọn IT (${row.subs.length} dòng IT trong EST)`}>
+            <Button
+              size="small"
+              icon={<TranslationOutlined />}
+              onClick={() => openPreviewIt(row, field)}
+              style={{ flexShrink: 0, paddingInline: 6 }}
+            >
+              {`IT (${row.subs.length})`}
+            </Button>
+          </Tooltip>
+        ) : null}
+      </div>
+    )
+  )
+
   const previewColumns = [
     {
-      title: 'CONT', dataIndex: 'containerNo', key: 'containerNo', width: 150, fixed: 'left',
+      title: 'CONT', dataIndex: 'containerNo', key: 'containerNo', width: 152, fixed: 'left',
       onCell: (row) => (contIsExisting(row.containerNo) ? { style: { background: '#fff1f0' } } : {}),
       render: (v, row) => {
         const dup = contIsExisting(v)
@@ -969,42 +1035,22 @@ function SanLuongHT() {
             size="small"
             value={v}
             status={dup ? 'error' : undefined}
-            style={dup ? { background: '#fff1f0', color: '#cf1322', fontWeight: 600 } : undefined}
+            style={dup ? { background: '#fff1f0', color: '#cf1322', fontWeight: 600 } : { fontWeight: 500 }}
             onChange={e => updatePreviewRow(row._key, { containerNo: e.target.value.toUpperCase() })}
           />
         )
       },
     },
+    { title: 'N - BG', dataIndex: 'nBg', key: 'nBg', width: 120, render: renderPreviewDateInput('nBg') },
+    { title: 'N - APR', dataIndex: 'nApr', key: 'nApr', width: 120, render: renderPreviewDateInput('nApr') },
     {
-      title: 'N - BG', dataIndex: 'nBg', key: 'nBg', width: 105,
+      title: 'SZTP', dataIndex: 'sztp', key: 'sztp', width: 82, align: 'center',
       render: (v, row) => (
-        <Input size="small" value={v} onChange={e => updatePreviewRow(row._key, { nBg: e.target.value })} />
+        <Input size="small" value={v} style={{ textAlign: 'center' }} onChange={e => updatePreviewRow(row._key, { sztp: e.target.value })} />
       ),
     },
-    {
-      title: 'N - APR', dataIndex: 'nApr', key: 'nApr', width: 105,
-      render: (v, row) => (
-        <Input size="small" value={v} onChange={e => updatePreviewRow(row._key, { nApr: e.target.value })} />
-      ),
-    },
-    {
-      title: 'SZTP', dataIndex: 'sztp', key: 'sztp', width: 80,
-      render: (v, row) => (
-        <Input size="small" value={v} onChange={e => updatePreviewRow(row._key, { sztp: e.target.value })} />
-      ),
-    },
-    {
-      title: 'N - COMPLETE', dataIndex: 'nComplete', key: 'nComplete', width: 120,
-      render: (v, row) => (
-        <Input size="small" value={v} onChange={e => updatePreviewRow(row._key, { nComplete: e.target.value })} />
-      ),
-    },
-    {
-      title: 'N - SC', dataIndex: 'nSc', key: 'nSc', width: 110,
-      render: (v, row) => (
-        <Input size="small" value={v} onChange={e => updatePreviewRow(row._key, { nSc: e.target.value })} />
-      ),
-    },
+    { title: 'N - COMPLETE', dataIndex: 'nComplete', key: 'nComplete', width: 130, render: renderPreviewDateInput('nComplete') },
+    { title: 'N - SC', dataIndex: 'nSc', key: 'nSc', width: 120, render: renderPreviewDateInput('nSc') },
     {
       title: 'LOẠI', dataIndex: 'remark', key: 'remark', width: 130,
       render: (v, row) => (
@@ -1018,74 +1064,38 @@ function SanLuongHT() {
       ),
     },
     {
-      title: 'TIEN - APR', dataIndex: 'tienApr', key: 'tienApr', width: 130,
+      title: 'TIEN - APR', dataIndex: 'tienApr', key: 'tienApr', width: 125, align: 'right',
       render: (v, row) => (
-        <Input size="small" value={v} onChange={e => updatePreviewRow(row._key, { tienApr: e.target.value })} />
+        <Input size="small" value={v} style={{ textAlign: 'right' }} onChange={e => updatePreviewRow(row._key, { tienApr: e.target.value })} />
       ),
     },
     {
-      title: 'TIEN - HT', dataIndex: 'tienHt', key: 'tienHt', width: 130,
+      title: 'TIEN - HT', dataIndex: 'tienHt', key: 'tienHt', width: 125, align: 'right',
       render: (v, row) => (
-        <Input size="small" value={v} onChange={e => updatePreviewRow(row._key, { tienHt: e.target.value })} />
+        <Input size="small" value={v} style={{ textAlign: 'right' }} onChange={e => updatePreviewRow(row._key, { tienHt: e.target.value })} />
       ),
     },
+    { title: 'CHI TIẾT SC', dataIndex: 'chiTietSc', key: 'chiTietSc', width: 410, render: renderPreviewDetailInput('chiTietSc', 'CHI TIẾT SC') },
+    { title: 'CHI TIẾT BG', dataIndex: 'chiTietBg', key: 'chiTietBg', width: 410, render: renderPreviewDetailInput('chiTietBg', 'CHI TIẾT BG') },
     {
-      title: 'CHI TIẾT SC', dataIndex: 'chiTietSc', key: 'chiTietSc', width: 360,
-      render: (v, row) => (
-        <Space direction="vertical" size={2} style={{ width: '100%' }}>
-          <Input size="small" value={v} onChange={e => updatePreviewRow(row._key, { chiTietSc: e.target.value })} />
-          {row.subs?.length ? (
-            <Button
-              type="link"
-              size="small"
-              icon={<TranslationOutlined />}
-              onClick={() => openPreviewIt(row, 'chiTietSc')}
-              style={{ padding: 0, height: 'auto', alignSelf: 'flex-start' }}
-            >
-              Chọn IT ({row.subs.length})
-            </Button>
-          ) : null}
-        </Space>
-      ),
-    },
-    {
-      title: 'CHI TIẾT BG', dataIndex: 'chiTietBg', key: 'chiTietBg', width: 360,
-      render: (v, row) => (
-        <Space direction="vertical" size={2} style={{ width: '100%' }}>
-          <Input size="small" value={v} onChange={e => updatePreviewRow(row._key, { chiTietBg: e.target.value })} />
-          {row.subs?.length ? (
-            <Button
-              type="link"
-              size="small"
-              icon={<TranslationOutlined />}
-              onClick={() => openPreviewIt(row, 'chiTietBg')}
-              style={{ padding: 0, height: 'auto', alignSelf: 'flex-start' }}
-            >
-              Chọn IT ({row.subs.length})
-            </Button>
-          ) : null}
-        </Space>
-      ),
-    },
-    {
-      title: 'TRẠNG THÁI', key: 'status', width: 140, align: 'center',
+      title: 'TRẠNG THÁI', key: 'status', width: 135, align: 'center', fixed: 'right',
       render: (_, row) => (existingConts.has(String(row.containerNo || '').toUpperCase())
         ? (
-          <Space size={4}>
+          <Space size={6}>
             <Switch
               size="small"
               checked={row.updateExisting !== false}
               onChange={checked => updatePreviewRow(row._key, { updateExisting: checked })}
             />
-            <span style={{ fontSize: 12 }}>
+            <span style={{ fontSize: 12, color: row.updateExisting !== false ? '#1677ff' : '#8c8c8c' }}>
               {row.updateExisting !== false ? 'Cập nhật' : 'Bỏ qua'}
             </span>
           </Space>
         )
-        : <Tag color="green">Mới</Tag>),
+        : <Tag color="green" style={{ marginInlineEnd: 0 }}>Mới</Tag>),
     },
     {
-      title: '', key: 'action', width: 50, align: 'center',
+      title: '', key: 'action', width: 46, align: 'center', fixed: 'right',
       render: (_, row) => (
         <Tooltip title="Xóa khỏi xem trước">
           <Button type="text" danger size="small" icon={<DeleteOutlined />} onClick={() => removePreviewRow(row._key)} />
@@ -1208,7 +1218,7 @@ function SanLuongHT() {
       const { converted, subtotals } = await convertEstFile(file, loadEstSettings())
       const rows = aggregateEstResults(converted, subtotals)
         .map(r => {
-          const money = String(r.subTotal ?? '').trim()
+          const money = normalizeMoneyText(r.subTotal ?? '')
           const detail = estRowLineText(r)
           return {
             ...r,
@@ -1243,7 +1253,7 @@ function SanLuongHT() {
       .forEach(r => {
         const existing = byCont.get(r.container)
         const nBg = formatDateValue(r.dateInYard)
-        const money = String(r.subTotal ?? '').trim()
+        const money = normalizeMoneyText(r.subTotal ?? '')
         const detail = estRowLineText(r)
         const base = {
           tabId: String(activeTab?._id || ''),
@@ -1468,8 +1478,8 @@ function SanLuongHT() {
         nPti: dateValueToText(values.nPti),
         nGuiHinh: String(values.nGuiHinh ?? '').trim(),
         remark: normalizeRemark(values.remark),
-        tienApr: String(values.tienApr || '').trim(),
-        tienHt: String(values.tienHt || '').trim(),
+        tienApr: normalizeMoneyText(values.tienApr),
+        tienHt: normalizeMoneyText(values.tienHt),
         chiTietSc: String(values.chiTietSc || '').trim(),
         chiTietBg: String(values.chiTietBg || '').trim(),
         chiTietApp: String(values.chiTietApp || '').trim(),
@@ -2475,7 +2485,7 @@ const normalizeSitHistoryRows = (rows) => (Array.isArray(rows) ? rows : []).map(
               setEstMoneyTarget(v)
               setPreviewMoneyTarget(v)
               setEstRows(prev => prev.map(r => {
-                const money = String(r.subTotal ?? '').trim()
+                const money = normalizeMoneyText(r.subTotal ?? '')
                 return {
                   ...r,
                   tienApr: v === 'tienApr' ? money : '',
@@ -2650,6 +2660,12 @@ const normalizeSitHistoryRows = (rows) => (Array.isArray(rows) ? rows : []).map(
           className="mb-3"
           message="Bỏ chọn IT sẽ đưa dòng đó vào phần KO APP trong CHI TIẾT SC."
         />
+        {previewItField !== 'chiTietBg' && (
+          <div className="mb-3 flex items-center justify-between rounded border border-blue-200 bg-blue-50 px-3 py-2">
+            <span style={{ fontWeight: 600 }}>Vệ sinh — thêm "{VS_SAN_PREFIX}" trước nội dung</span>
+            <Switch checked={previewItVeSinh} onChange={setPreviewItVeSinh} checkedChildren="BẬT" unCheckedChildren="TẮT" />
+          </div>
+        )}
         <Row gutter={[8, 8]}>
           <Col span={10}>
             <div className="flex flex-col gap-1 max-h-[320px] overflow-auto pr-2">
@@ -2677,19 +2693,11 @@ const normalizeSitHistoryRows = (rows) => (Array.isArray(rows) ? rows : []).map(
               {(() => {
                 const kept = previewItSubs.filter((_, i) => previewItChecks[i] !== false).map(s => s.line)
                 const dropped = previewItSubs.filter((_, i) => previewItChecks[i] === false).map(s => s.line)
-                return (
-                  <>
-                    {kept.join(' | ')}
-                    {dropped.length > 0 && (
-                      <>
-                        {kept.length > 0 ? ' | ' : ''}
-                        <span style={{ color: 'red', fontWeight: 'bold' }}>
-                          KO APP:({dropped.join(' | ')})
-                        </span>
-                      </>
-                    )}
-                  </>
-                )
+                const main = kept.join(' | ')
+                const base = dropped.length
+                  ? `${main ? `${main} | ` : ''}KO APP:(${dropped.join(' | ')})`
+                  : main
+                return previewItField !== 'chiTietBg' && previewItVeSinh ? withVeSinhPrefix(base, true) : base
               })()}
             </div>
           </Col>
@@ -2697,121 +2705,200 @@ const normalizeSitHistoryRows = (rows) => (Array.isArray(rows) ? rows : []).map(
       </Modal>
 
       <Modal
-        title={<Space><FileExcelOutlined style={{ color: '#08979c' }} /><span>Xem trước import{previewFileName ? ` - ${previewFileName}` : ''}</span></Space>}
+        title={
+          <div className="flex items-center gap-2 pr-10">
+            <FileExcelOutlined style={{ color: '#08979c', fontSize: 18 }} />
+            <span>Xem trước import</span>
+            <Tag color={previewDetailTarget === 'chiTietSc' ? 'cyan' : 'blue'} style={{ marginInlineEnd: 0 }}>
+              {previewDetailTarget === 'chiTietSc' ? 'FILE APR' : 'FILE BG'}
+            </Tag>
+            {previewFileName && (
+              <span className="text-xs font-normal text-gray-500 truncate" style={{ maxWidth: 340 }} title={previewFileName}>
+                {previewFileName}
+              </span>
+            )}
+          </div>
+        }
         open={previewOpen}
         onCancel={closePreview}
-        width="95%"
+        width="96%"
+        style={{ top: 20 }}
         destroyOnHidden
-        footer={[
-          <Button key="cancel" onClick={closePreview}>Hủy</Button>,
-          <Button
-            key="save"
-            type="primary"
-            icon={<SaveOutlined />}
-            loading={previewSaving}
-            disabled={!previewStats.saveCount}
-            onClick={savePreviewImport}
-          >
-            Lưu {previewStats.saveCount} container
-          </Button>,
-        ]}
+        footer={
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span className="text-xs text-gray-500">
+              Đã chọn <b>{previewStats.selected}</b> / {previewStats.total} dòng · Sẽ lưu <b style={{ color: '#08979c' }}>{previewStats.saveCount}</b> container
+            </span>
+            <Space>
+              <Button onClick={closePreview}>Hủy</Button>
+              <Button
+                type="primary"
+                icon={<SaveOutlined />}
+                loading={previewSaving}
+                disabled={!previewStats.saveCount}
+                onClick={savePreviewImport}
+              >
+                Lưu {previewStats.saveCount} container
+              </Button>
+            </Space>
+          </div>
+        }
       >
-        <div className="flex flex-wrap gap-2 items-center mb-3">
-          <Input
-            placeholder="Tìm CONT / LOẠI / CHI TIẾT SC..."
-            prefix={<SearchOutlined />}
-            value={previewSearch}
-            onChange={e => setPreviewSearch(e.target.value)}
-            allowClear
-            style={{ width: 280 }}
-          />
-          <Select
-            allowClear
-            placeholder="Đổi LOẠI hàng loạt"
-            options={REMARK_SELECT_OPTIONS}
-            value={previewBulkRemark || undefined}
-            onChange={v => setPreviewBulkRemark(v || '')}
-            style={{ width: 180 }}
-          />
-          <Button
-            onClick={() => {
-              if (!previewBulkRemark) return message.warning('Chọn LOẠI để áp dụng hàng loạt')
-              if (!previewSelectedKeys.length) return message.warning('Chọn ít nhất 1 dòng để đổi LOẠI')
-              const selected = new Set(previewSelectedKeys)
-              setPreviewRows(prev => prev.map(r => selected.has(r._key) ? { ...r, remark: previewBulkRemark } : r))
-              message.success(`Đã đổi LOẠI "${previewBulkRemark}" cho ${previewSelectedKeys.length} dòng`)
-            }}
-          >
-            Áp dụng LOẠI cho dòng đã chọn
-          </Button>
-          <Select
-            value={previewMoneyTarget}
-            onChange={setPreviewMoneyTarget}
-            style={{ width: 190 }}
-            options={[
-              { value: 'tienHt', label: 'FILE APR: SUB TOTAL → TIEN - HT' },
-              { value: 'tienApr', label: 'FILE BG: SUB TOTAL → TIEN - APR' },
-              { value: 'none', label: 'Không đổ SUB TOTAL' },
-            ]}
-          />
-          <Select
-            value={previewDetailTarget}
-            onChange={setPreviewDetailTarget}
-            style={{ width: 210 }}
-            options={[
-              { value: 'chiTietSc', label: 'FILE APR: chi tiết → CHI TIẾT SC' },
-              { value: 'chiTietBg', label: 'FILE BG: chi tiết → CHI TIẾT BG' },
-              { value: 'none', label: 'Không đổ chi tiết EST' },
-            ]}
-          />
-          <Button
-            onClick={() => {
-              if (!previewSelectedKeys.length) return message.warning('Chọn ít nhất 1 dòng để áp dụng')
-              const selected = new Set(previewSelectedKeys)
-              setPreviewRows(prev => prev.map(r => {
-                if (!selected.has(r._key)) return r
-                const money = String(r.subTotal ?? r.tienApr ?? r.tienHt ?? '').trim()
-                const detail = String((r.subs?.length ? estRowLineText(r) : (r.estDetail || r.chiTietSc || r.chiTietBg)) || '').trim()
-                return {
-                  ...r,
-                  tienApr: previewMoneyTarget === 'tienApr' ? money : (previewMoneyTarget === 'none' ? '' : (r.tienApr || '')),
-                  tienHt: previewMoneyTarget === 'tienHt' ? money : (previewMoneyTarget === 'none' ? '' : (r.tienHt || '')),
-                  chiTietBg: previewDetailTarget === 'chiTietBg' ? detail : (previewDetailTarget === 'none' ? '' : (r.chiTietBg || '')),
-                  chiTietSc: previewDetailTarget === 'chiTietSc' ? detail : (previewDetailTarget === 'none' ? '' : (r.chiTietSc || '')),
-                }
-              }))
-              message.success(`Đã áp dụng cho ${previewSelectedKeys.length} dòng`)
-            }}
-          >
-            Áp dụng SUB TOTAL / CHI TIẾT
-          </Button>
-          <Tag color="cyan">Tổng: {previewStats.total}</Tag>
-          <Tag color="green">Mới: {previewStats.fresh}</Tag>
-          <Tag color="orange">Đã có: {previewStats.existing}</Tag>
-          <Tag color="blue">Đã chọn: {previewStats.selected}</Tag>
-          <Button size="small" onClick={() => setPreviewSelectedKeys(previewFiltered.map(row => row._key))}>
-            Chọn tất cả
-          </Button>
-          <Button size="small" onClick={() => setPreviewSelectedKeys([])}>Bỏ chọn</Button>
+        {/* Hàng 1: Tìm kiếm + Chọn dòng + Thống kê */}
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              placeholder="Tìm CONT / LOẠI / CHI TIẾT SC..."
+              prefix={<SearchOutlined style={{ color: '#bfbfbf' }} />}
+              value={previewSearch}
+              onChange={e => setPreviewSearch(e.target.value)}
+              allowClear
+              style={{ width: 260 }}
+            />
+            <Space.Compact>
+              <Button
+                icon={<CheckSquareOutlined />}
+                onClick={() => setPreviewSelectedKeys(previewFiltered.map(row => row._key))}
+              >
+                Chọn tất cả
+              </Button>
+              <Button onClick={() => setPreviewSelectedKeys([])}>Bỏ chọn</Button>
+            </Space.Compact>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Tag color="cyan" style={{ marginInlineEnd: 0 }}>Tổng: {previewStats.total}</Tag>
+            <Tag color="green" style={{ marginInlineEnd: 0 }}>Mới: {previewStats.fresh}</Tag>
+            <Tag color="orange" style={{ marginInlineEnd: 0 }}>Đã có: {previewStats.existing}</Tag>
+            <Tag color="blue" style={{ marginInlineEnd: 0 }}>Đã chọn: {previewStats.selected}</Tag>
+          </div>
         </div>
-        <Alert
-          type="info"
-          showIcon
-          className="mb-3"
-          message="Có thể sửa trực tiếp từng ô, xóa dòng, bỏ chọn dòng. Dòng 'Đã có' tắt switch sẽ giữ nguyên dữ liệu cũ. TIEN - APR luôn được giữ nguyên khi import."
-          description={<span>CONT <span style={{ background: '#fff1f0', color: '#cf1322', fontWeight: 700, padding: '0 4px' }}>tô đỏ</span> là container đã có trong sản lượng HT.</span>}
-        />
+
+        {/* Hàng 2: Khung áp dụng hàng loạt gọn gàng */}
+        <div className="mb-2.5 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-gray-600">
+              <span>Áp dụng hàng loạt</span>
+              <Tag color="blue" style={{ marginInlineEnd: 0, borderRadius: 10 }}>{previewStats.selected} dòng</Tag>
+            </div>
+
+            <Space.Compact>
+              <Select
+                allowClear
+                placeholder="Chọn LOẠI"
+                options={REMARK_SELECT_OPTIONS}
+                value={previewBulkRemark || undefined}
+                onChange={v => setPreviewBulkRemark(v || '')}
+                style={{ width: 150 }}
+              />
+              <Button
+                onClick={() => {
+                  if (!previewBulkRemark) return message.warning('Chọn LOẠI để áp dụng hàng loạt')
+                  if (!previewSelectedKeys.length) return message.warning('Chọn ít nhất 1 dòng để đổi LOẠI')
+                  const selected = new Set(previewSelectedKeys)
+                  setPreviewRows(prev => prev.map(r => selected.has(r._key) ? { ...r, remark: previewBulkRemark } : r))
+                  message.success(`Đã đổi LOẠI "${previewBulkRemark}" cho ${previewSelectedKeys.length} dòng`)
+                }}
+              >
+                Áp dụng LOẠI
+              </Button>
+            </Space.Compact>
+
+            <Space.Compact>
+              <DatePicker
+                format="DD/MM/YYYY"
+                value={previewBulkNApr}
+                onChange={setPreviewBulkNApr}
+                placeholder="N - APR"
+                style={{ width: 132 }}
+                allowClear={false}
+              />
+              <Button
+                onClick={() => {
+                  if (!previewSelectedKeys.length) return message.warning('Chọn ít nhất 1 dòng để áp dụng N - APR')
+                  if (!previewBulkNApr) return message.warning('Chọn ngày N - APR')
+                  const text = previewBulkNApr.format('DD/MM/YYYY')
+                  const selected = new Set(previewSelectedKeys)
+                  setPreviewRows(prev => prev.map(r => selected.has(r._key) ? { ...r, nApr: text } : r))
+                  message.success(`Đã áp dụng N - APR ${text} cho ${previewSelectedKeys.length} dòng`)
+                }}
+              >
+                Áp dụng N - APR
+              </Button>
+            </Space.Compact>
+
+            <Space.Compact>
+              <Select
+                value={previewMoneyTarget}
+                onChange={setPreviewMoneyTarget}
+                style={{ width: 196 }}
+                options={[
+                  { value: 'tienHt', label: 'SUB TOTAL → TIEN - HT' },
+                  { value: 'tienApr', label: 'SUB TOTAL → TIEN - APR' },
+                  { value: 'none', label: 'Không đổi SUB TOTAL' },
+                ]}
+              />
+              <Select
+                value={previewDetailTarget}
+                onChange={setPreviewDetailTarget}
+                style={{ width: 196 }}
+                options={[
+                  { value: 'chiTietSc', label: 'Chi tiết → CHI TIẾT SC' },
+                  { value: 'chiTietBg', label: 'Chi tiết → CHI TIẾT BG' },
+                  { value: 'none', label: 'Không đổi chi tiết' },
+                ]}
+              />
+              <Button
+                type="primary"
+                ghost
+                onClick={() => {
+                  if (!previewSelectedKeys.length) return message.warning('Chọn ít nhất 1 dòng để áp dụng')
+                  const selected = new Set(previewSelectedKeys)
+                  setPreviewRows(prev => prev.map(r => {
+                    if (!selected.has(r._key)) return r
+                    const money = normalizeMoneyText(r.subTotal ?? r.tienApr ?? r.tienHt ?? '')
+                    const detail = String((r.subs?.length ? estRowLineText(r) : (r.estDetail || r.chiTietSc || r.chiTietBg)) || '').trim()
+                    return {
+                      ...r,
+                      tienApr: previewMoneyTarget === 'tienApr' ? money : (previewMoneyTarget === 'none' ? '' : (r.tienApr || '')),
+                      tienHt: previewMoneyTarget === 'tienHt' ? money : (previewMoneyTarget === 'none' ? '' : (r.tienHt || '')),
+                      chiTietBg: previewDetailTarget === 'chiTietBg' ? detail : (previewDetailTarget === 'none' ? '' : (r.chiTietBg || '')),
+                      chiTietSc: previewDetailTarget === 'chiTietSc'
+                        ? (String(r.chiTietSc || '').trim().toUpperCase().startsWith('VS SÀN (BXXX)') ? withVeSinhPrefix(detail, true) : detail)
+                        : (previewDetailTarget === 'none' ? '' : (r.chiTietSc || '')),
+                    }
+                  }))
+                  message.success(`Đã áp dụng cho ${previewSelectedKeys.length} dòng`)
+                }}
+              >
+                Áp dụng
+              </Button>
+            </Space.Compact>
+          </div>
+        </div>
+
+        {/* Ghi chú gọn 1 dòng */}
+        <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gray-500">
+          <span>
+            <InfoCircleOutlined style={{ color: '#1677ff', marginRight: 4 }} />
+            Bấm trực tiếp vào ô để sửa; dòng
+            <span style={{ background: '#fff1f0', color: '#cf1322', fontWeight: 600, padding: '0 4px', borderRadius: 3, margin: '0 2px' }}>tô đỏ</span>
+            đã có trong sản lượng (tắt switch ở cột Trạng thái để giữ nguyên dữ liệu cũ).
+          </span>
+          <span>Tiền từ SUB TOTAL ghi vào: <b>{previewMoneyTarget === 'tienApr' ? 'TIEN - APR' : previewMoneyTarget === 'tienHt' ? 'TIEN - HT' : 'không đổi'}</b> (sửa ở ô áp dụng hàng loạt bên trên).</span>
+        </div>
+
         <Table
           rowKey="_key"
           size="small"
           bordered
           columns={previewColumns}
           dataSource={previewFiltered}
-          scroll={{ x: 1300, y: 420 }}
+          scroll={{ x: 2100, y: 440 }}
           rowSelection={{
             selectedRowKeys: previewSelectedKeys,
             onChange: setPreviewSelectedKeys,
             preserveSelectedRowKeys: true,
+            fixed: true,
           }}
           pagination={{
             pageSize: 20,
@@ -2819,6 +2906,7 @@ const normalizeSitHistoryRows = (rows) => (Array.isArray(rows) ? rows : []).map(
             showTotal: t => `Tổng ${t} dòng`,
             pageSizeOptions: [20, 50, 100, 500],
           }}
+          locale={{ emptyText: 'Không có container nào khớp với bộ lọc' }}
         />
       </Modal>
 
@@ -3334,6 +3422,10 @@ const normalizeSitHistoryRows = (rows) => (Array.isArray(rows) ? rows : []).map(
           showIcon
           message="Tick vào các IT muốn đưa sang CHI TIẾT SC. Bỏ tick sẽ đưa vào KO APP."
         />
+        <div className="mb-3 flex items-center justify-between rounded border border-blue-200 bg-blue-50 px-3 py-2">
+          <span style={{ fontWeight: 600 }}>Vệ sinh — thêm "{VS_SAN_PREFIX}" trước nội dung</span>
+          <Switch checked={editItVeSinh} onChange={setEditItVeSinh} checkedChildren="BẬT" unCheckedChildren="TẮT" />
+        </div>
         <Checkbox.Group
           className="w-full"
           value={editItItems.map((_, i) => i).filter(i => editItChecks[i] !== false)}
@@ -3351,6 +3443,10 @@ const normalizeSitHistoryRows = (rows) => (Array.isArray(rows) ? rows : []).map(
             ),
           }))}
         />
+        <div className="mt-3 rounded border bg-gray-50 p-2 text-xs" style={{ whiteSpace: 'pre-wrap' }}>
+          <span style={{ color: '#888' }}>Kết quả CHI TIẾT SC: </span>
+          {withVeSinhPrefix(buildChiTietTextFromItems(editItItems, editItChecks), editItVeSinh)}
+        </div>
       </Modal>
     </Space>
   )

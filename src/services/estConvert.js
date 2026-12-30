@@ -281,14 +281,26 @@ const isSubtotalRow = (row) => {
   })
 }
 
+const normalizeMoneyText = (v) => {
+  if (v === null || v === undefined || v === '') return ''
+  if (typeof v === 'number' && Number.isFinite(v)) return String(parseFloat(v.toFixed(10)))
+  const s = String(v).trim()
+  if (!s) return ''
+  if (/^-?\d+\.\d{6,}$/.test(s)) {
+    const n = Number(s)
+    if (Number.isFinite(n)) return String(parseFloat(n.toFixed(10)))
+  }
+  return s
+}
+
 const parseMoneyValue = (v) => {
   if (v === null || v === undefined || v === '') return ''
-  if (typeof v === 'number' && Number.isFinite(v)) return String(v)
+  if (typeof v === 'number' && Number.isFinite(v)) return normalizeMoneyText(v)
   const s = String(v).trim()
   if (!s) return ''
   // keep original-looking numeric strings; normalize comma decimal if needed
   const cleaned = s.replace(/[^\d.,-]/g, '')
-  return cleaned || s
+  return normalizeMoneyText(cleaned || s)
 }
 
 export async function convertEstFile(file, settings = loadEstSettings()) {
