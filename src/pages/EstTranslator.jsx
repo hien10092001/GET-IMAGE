@@ -207,6 +207,25 @@ function EstTranslator() {
     if (list.length === 0) return false
     return list.some(x => Number(x) === Number(v))
   }
+  const dimValue = (field, rawVal) => {
+    const v = String(rawVal ?? '').trim()
+    if (shouldHideVal(field, v)) return ''
+    return v
+  }
+  const formatDim = (qtyRaw, lthRaw, wdtRaw) => {
+    const qty = dimValue('QTY', qtyRaw)
+    const lth = dimValue('LTH', lthRaw)
+    const wdt = dimValue('WDT', wdtRaw)
+    const hasL = lth !== ''
+    const hasW = wdt !== ''
+    const qtyNum = Number(qty)
+    const hasQty = qty !== '' && !Number.isNaN(qtyNum) && qtyNum >= 2
+    if (hasQty && hasL && hasW) return `${qty}x${lth}x${wdt}cm`
+    if (hasL && hasW) return `${lth}x${wdt}cm`
+    if (hasL) return `${lth}cm`
+    if (hasW) return `${wdt}cm`
+    return ''
+  }
   const [hideModalOpen, setHideModalOpen] = useState(false)
   const [resultSearch, setResultSearch] = useState('')
   const [detailKey, setDetailKey] = useState(null)
@@ -258,8 +277,25 @@ function EstTranslator() {
     const itParts = rawIt.split(/[,\s;\|/]+/).map(s => s.trim()).filter(Boolean)
     const its = splitIT ? itParts : [itParts.join(' | ') || rawIt]
 
+    const dimText = formatDim(qty, lth, wdt)
+    // Chuẩn hóa mẫu kích thước trong template để hỗ trợ: QTY>=2 => QTYxLTHxWDTcm, chỉ LTH+WDT => LTHxWDTcm, chỉ 1 chiều => LTHcm/WDTcm
+    const dimToken = '__DIM__'
+    let tplNormalized = tpl
+      .replace(/\{QTY\}\s*[xX×]\s*\{LTH\}\s*[xX×]\s*\{WDT\}\s*cm/gi, dimToken)
+      .replace(/\{LTH\}\s*[xX×]\s*\{WDT\}\s*cm/gi, dimToken)
+      .replace(/\{QTY\}\s*[xX×]\s*\{LTH\}\s*[xX×]\s*\{WDT\}/gi, dimToken)
+      .replace(/\{LTH\}\s*[xX×]\s*\{WDT\}/gi, dimToken)
+      .replace(/\{DIM\}/gi, dimToken)
+    const tplTokens = tplNormalized.split(/(\{[A-Z_]+\}|__DIM__)/g)
+    const tplHasQty = tplTokens.includes('{QTY}')
+    const tplHasLth = tplTokens.includes('{LTH}')
+    const tplHasWdt = tplTokens.includes('{WDT}')
+    const tplHasDimToken = tplTokens.includes(dimToken)
+    const tplHasDim = tplHasQty || tplHasLth || tplHasWdt || tplHasDimToken
+
     return its.map((itVal) => {
-      const parts = tpl.split(/(\{[A-Z_]+\})/g).map(seg => {
+      const parts = tplTokens.map(seg => {
+        if (seg === '__DIM__') return dimText ? dimText : '\u0000'
         if (!seg.startsWith('{') || !seg.endsWith('}')) return seg
         switch (seg) {
           case '{CONTAINER}': return get('CONTAINER')
@@ -275,6 +311,8 @@ function EstTranslator() {
           case '{LTH}': return shouldHideVal('LTH', lth) ? '\u0000' : String(lth ?? '').trim()
           case '{WDT}': return shouldHideVal('WDT', wdt) ? '\u0000' : String(wdt ?? '').trim()
           case '{QTY}': {
+            // Khi đã có cụm kích thước (DIM) hoặc có cả LTH/WDT, QTY được gộp vào formatDim().
+            if (tplHasDimToken || (tplHasLth && tplHasWdt)) return '\u0000'
             const v = String(qty ?? '').trim()
             if (shouldHideVal('QTY', v)) return '\u0000'
             return v
@@ -284,8 +322,8 @@ function EstTranslator() {
       }).join('')
 
       const qtyVal = String(qty ?? '').trim()
-      const showQtySuffix = !tpl.split(/(\{[A-Z_]+\})/g).includes('{QTY}')
-      const qtySuffix = showQtySuffix === true && !shouldHideVal('QTY', qtyVal)
+      const showQtySuffix = !tplHasDim
+      const qtySuffix = showQtySuffix && !shouldHideVal('QTY', qtyVal)
         ? qtyVal
         : ''
 
