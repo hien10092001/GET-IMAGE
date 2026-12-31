@@ -13,6 +13,13 @@ const SCOPES = [
     label: 'SL SC PAD',
     tabs: ['slscpad'],
   },
+  {
+    key: 'tariff',
+    username: 'baogia',
+    allowedUsernames: ['baogia', 'admin'],
+    label: 'TARIFF',
+    tabs: ['tariff'],
+  },
 ]
 
 const storageKey = (scope) => `auth:${scope}`

@@ -19,6 +19,8 @@ const TABLES = [
   "sl_sc_pad_histories",
   "sl_sc_pad",
   "todos",
+  "tariff_files",
+  "tariff_translations",
 ];
 
 async function fetchAll(sb, table) {

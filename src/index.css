@@ -1,1 +1,5 @@
 @import "tailwindcss";
+
+.tariff-group-start > td {
+  border-top: 2px solid #95de64 !important;
+}

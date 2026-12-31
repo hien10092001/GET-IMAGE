@@ -7,6 +7,7 @@ const DepotsManagement = lazy(() => import('../pages/DepotManagement'))
 const LockProduction = lazy(() => import('../pages/LockProduction'))
 const SanLuongHT = lazy(() => import('../pages/SanLuongHT'))
 const SlScPad = lazy(() => import('../pages/SlScPad'))
+const Tariff = lazy(() => import('../pages/Tariff'))
 
 function ProtectedPages({ activeTab, user, onLogin }) {
   const scope = scopeForTab(activeTab)
@@ -35,6 +36,7 @@ function ProtectedPages({ activeTab, user, onLogin }) {
       {activeTab === 'sanluong' && <LockProduction />}
       {activeTab === 'sanluonght' && <SanLuongHT />}
       {activeTab === 'slscpad' && <SlScPad />}
+      {activeTab === 'tariff' && <Tariff />}
     </Suspense>
   )
 }

@@ -67,6 +67,7 @@ function App() {
     est: '#2f54eb',
     depots: '#722ed1',
     hinhdannoc: '#fa541c',
+    tariff: '#389e0d',
   }
 
   const containerGroupKey = 'containers-group'
@@ -151,6 +152,7 @@ function App() {
         { key: 'sanluonght', icon: <FileExcelOutlined style={{ color: tabColors.sanluonght }} />, label: <span style={{ color: activeTab === 'sanluonght' ? tabColors.sanluonght : undefined }}>Sản lượng HT</span> },
         { key: 'slscpad', icon: <DollarOutlined style={{ color: tabColors.slscpad }} />, label: <span style={{ color: activeTab === 'slscpad' ? tabColors.slscpad : undefined }}>SL SC PAD</span> },
         { key: 'hinhdannoc', icon: <FileImageOutlined style={{ color: tabColors.hinhdannoc }} />, label: <span style={{ color: activeTab === 'hinhdannoc' ? tabColors.hinhdannoc : undefined }}>HÌNH DÁN NÓC</span> },
+        { key: 'tariff', icon: <FileExcelOutlined style={{ color: tabColors.tariff }} />, label: <span style={{ color: activeTab === 'tariff' ? tabColors.tariff : undefined }}>TARIFF</span> },
       ]
     },  
   ]
@@ -262,7 +264,7 @@ function App() {
             {activeTab === 'dedup' && <ExcelDeduplicator />}
             {activeTab === 'compress' && <ImageCompressor />}
             {activeTab === 'rename' && <RenameSubdirs />}
-            {(activeTab === 'containers' || activeTab === 'depots' || activeTab === 'sanluong' || activeTab === 'sanluonght' || activeTab === 'slscpad') && (
+            {(activeTab === 'containers' || activeTab === 'depots' || activeTab === 'sanluong' || activeTab === 'sanluonght' || activeTab === 'slscpad' || activeTab === 'tariff') && (
               <ProtectedPages activeTab={activeTab} user={user} onLogin={handleLogin} />
             )}
             {activeTab === 'hinhdannoc' && (
